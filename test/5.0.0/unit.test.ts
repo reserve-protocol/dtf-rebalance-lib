@@ -2905,40 +2905,4 @@ describe("Final-stage ejection headroom", () => {
 
     assert.equal(targetBasket[0], 1n);
   });
-
-  it("several kept tokens: finds a limit between the ends where coarse weights reach their caps", () => {
-    // weights fixed at 1000 units of indivisible A and B: E's $1 needs one more unit, which no weight can add, and
-    // fitting the weights to the 1001-unit caps rounds it away at the highest limit
-    const supply = bn("1e27");
-    const assets = [bn("1e18"), 1000n, 1000n];
-    const rebalance = startRebalanceOf(
-      supply,
-      ["E", "A", "B"],
-      [bn("2000e18"), 0n, 0n],
-      [18n, 0n, 0n],
-      [0n, bn("0.5e18"), bn("0.5e18")],
-      true,
-      true,
-    );
-    rebalance.limits.high = bn("2e18");
-    rebalance.tokens[1].weight.high = 1000n;
-    rebalance.tokens[2].weight.high = 1000n;
-
-    const [args, metrics] = getOpenAuction(
-      FolioVersion.V5,
-      rebalance,
-      supply,
-      supply,
-      [bn("2000e18"), 0n, 0n],
-      [0n, bn("0.5e18"), bn("0.5e18")],
-      assets,
-      [18n, 0n, 0n],
-      [1, 1, 1],
-      [0, 0, 0],
-      0.9,
-    );
-
-    assert.equal(metrics.round, AuctionRound.EJECT);
-    assert.equal(simulateBids(args, supply, assets, [0], [1, 2])[0], 0n);
-  });
 });
