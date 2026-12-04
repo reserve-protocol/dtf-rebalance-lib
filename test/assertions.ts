@@ -52,3 +52,109 @@ export const assertOpenAuctionArgsEqual = (a: OpenAuctionArgs, b: OpenAuctionArg
   assertRebalanceLimitsEqual(a.newLimits, b.newLimits, precision);
   assert.equal(a.auctionLength, b.auctionLength);
 };
+
+const D18 = 10n ** 18n;
+const D27 = 10n ** 27n;
+const MAX_TOKEN_BUY_AMOUNT = 10n ** 36n;
+
+export const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
+const minOf = (...xs: bigint[]): bigint => xs.reduce((a, b) => (a < b ? a : b));
+
+/**
+ * Mirrors RebalancingLib.getBid() in a single auction, with every bid at the pair price prices[i].high / prices[j].low
+ * (by default the auction start price, the best price for the Folio)
+ *
+ * Sells each token in `sellIndices`, in order, into the tokens in `buyIndices`, in order, until no further bid fits.
+ * Indices refer to `args.tokens`; `assets` and `maxAuctionSizes` must be aligned with it.
+ *
+ * @returns {tok} Every token balance after all possible bids
+ */
+export const simulateBids = (
+  args: OpenAuctionArgs,
+  supply: bigint,
+  assets: bigint[],
+  sellIndices: number[],
+  buyIndices: number[],
+  maxAuctionSizes?: bigint[],
+  prices: PriceRange[] = args.newPrices,
+): bigint[] => {
+  const bals = [...assets];
+  const traded = assets.map(() => 0n);
+
+  // {tok} left under the cumulative per-auction size cap, if any
+  const remaining = (i: number): bigint | undefined =>
+    maxAuctionSizes ? (maxAuctionSizes[i] > traded[i] ? maxAuctionSizes[i] - traded[i] : 0n) : undefined;
+  const capped = (amount: bigint, cap: bigint | undefined): bigint => (cap === undefined ? amount : minOf(amount, cap));
+
+  // MAX_TOKEN_BUY_AMOUNT limits each bid, so a pair can take several bids
+  for (let progress = true; progress; ) {
+    progress = false;
+
+    for (const i of sellIndices) {
+      for (const j of buyIndices) {
+        // {buyTok} MAX_TOKEN_BUY_AMOUNT applies per bid
+        const buyLimitBal = (((args.newLimits.low * args.newWeights[j].low) / D18) * supply) / D27;
+        const buyAvailable = minOf(
+          capped(buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n, remaining(j)),
+          MAX_TOKEN_BUY_AMOUNT,
+        );
+
+        // {sellTok}
+        const sellLimitBal = ceilDiv(ceilDiv(args.newLimits.high * args.newWeights[i].high, D18) * supply, D27);
+        const sellAvailable = capped(bals[i] > sellLimitBal ? bals[i] - sellLimitBal : 0n, remaining(i));
+
+        // D27{buyTok/sellTok}
+        const price = ceilDiv(prices[i].high * D27, prices[j].low);
+
+        // {sellTok}
+        const sellAmount = minOf(sellAvailable, (buyAvailable * D27) / price);
+        if (sellAmount == 0n) {
+          continue;
+        }
+
+        // {buyTok}
+        const bidAmount = ceilDiv(sellAmount * price, D27);
+
+        bals[i] -= sellAmount;
+        bals[j] += bidAmount;
+        traded[i] += sellAmount;
+        traded[j] += bidAmount;
+        progress = true;
+      }
+    }
+  }
+
+  return bals;
+};
+
+/**
+ * @returns {tok} The balance of each token in `sellIndices` left after all possible bids, see simulateBids()
+ */
+export const getUnsellableAtAuctionStart = (
+  args: OpenAuctionArgs,
+  supply: bigint,
+  assets: bigint[],
+  sellIndices: number[],
+  buyIndices: number[],
+  maxAuctionSizes?: bigint[],
+  prices: PriceRange[] = args.newPrices,
+): bigint[] => {
+  const bals = simulateBids(args, supply, assets, sellIndices, buyIndices, maxAuctionSizes, prices);
+  return sellIndices.map((i: number) => bals[i]);
+};
+
+export const assertValidOpenAuctionRanges = (
+  args: OpenAuctionArgs,
+  rebalanceLimits: RebalanceLimits,
+  weightBounds: WeightRange[],
+) => {
+  const { low, spot, high } = args.newLimits;
+  assert(rebalanceLimits.low <= low && low <= spot && spot <= high && high <= rebalanceLimits.high, "invalid limits");
+
+  args.newWeights.forEach((w: WeightRange, i: number) => {
+    assert(
+      weightBounds[i].low <= w.low && w.low <= w.spot && w.spot <= w.high && w.high <= weightBounds[i].high,
+      `invalid weights for token ${i}`,
+    );
+  });
+};
