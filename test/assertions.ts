@@ -57,45 +57,47 @@ const D18 = 10n ** 18n;
 const D27 = 10n ** 27n;
 const MAX_TOKEN_BUY_AMOUNT = 10n ** 36n;
 
-const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
+export const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
 const minOf = (...xs: bigint[]): bigint => xs.reduce((a, b) => (a < b ? a : b));
 
 /**
  * Mirrors RebalancingLib.getBid() in a single auction, with every bid at the pair price prices[i].high / prices[j].low
  * (by default the auction start price, the best price for the Folio)
  *
- * Sells each token in `sellIndices`, in order, into the tokens in `buyIndices` until buy capacity runs out.
+ * Sells each token in `sellIndices`, in order, into the tokens in `buyIndices`, in order, until buy capacity runs out.
  * Indices refer to `args.tokens`; `assets` and `maxAuctionSizes` must be aligned with it.
  *
- * @returns {tok} The balance of each token in `sellIndices` left after all possible bids
+ * @returns {tok} Every token balance after all possible bids
  */
-export const getUnsellableAtAuctionStart = (
+export const simulateBids = (
   args: OpenAuctionArgs,
   supply: bigint,
   assets: bigint[],
   sellIndices: number[],
   buyIndices: number[],
-  maxAuctionSizes: bigint[] = args.tokens.map(() => MAX_TOKEN_BUY_AMOUNT),
+  maxAuctionSizes?: bigint[],
   prices: PriceRange[] = args.newPrices,
 ): bigint[] => {
   const bals = [...assets];
   const traded = assets.map(() => 0n);
 
-  const remaining = (i: number): bigint => (maxAuctionSizes[i] > traded[i] ? maxAuctionSizes[i] - traded[i] : 0n);
+  // {tok} left under the cumulative per-auction size cap, if any
+  const remaining = (i: number): bigint | undefined =>
+    maxAuctionSizes ? (maxAuctionSizes[i] > traded[i] ? maxAuctionSizes[i] - traded[i] : 0n) : undefined;
+  const capped = (amount: bigint, cap: bigint | undefined): bigint => (cap === undefined ? amount : minOf(amount, cap));
 
   for (const i of sellIndices) {
     for (const j of buyIndices) {
-      // {buyTok}
+      // {buyTok} MAX_TOKEN_BUY_AMOUNT applies per bid
       const buyLimitBal = (((args.newLimits.low * args.newWeights[j].low) / D18) * supply) / D27;
       const buyAvailable = minOf(
-        buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n,
-        remaining(j),
+        capped(buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n, remaining(j)),
         MAX_TOKEN_BUY_AMOUNT,
       );
 
       // {sellTok}
       const sellLimitBal = ceilDiv(ceilDiv(args.newLimits.high * args.newWeights[i].high, D18) * supply, D27);
-      const sellAvailable = minOf(bals[i] > sellLimitBal ? bals[i] - sellLimitBal : 0n, remaining(i));
+      const sellAvailable = capped(bals[i] > sellLimitBal ? bals[i] - sellLimitBal : 0n, remaining(i));
 
       // D27{buyTok/sellTok}
       const price = ceilDiv(prices[i].high * D27, prices[j].low);
@@ -116,6 +118,22 @@ export const getUnsellableAtAuctionStart = (
     }
   }
 
+  return bals;
+};
+
+/**
+ * @returns {tok} The balance of each token in `sellIndices` left after all possible bids, see simulateBids()
+ */
+export const getUnsellableAtAuctionStart = (
+  args: OpenAuctionArgs,
+  supply: bigint,
+  assets: bigint[],
+  sellIndices: number[],
+  buyIndices: number[],
+  maxAuctionSizes?: bigint[],
+  prices: PriceRange[] = args.newPrices,
+): bigint[] => {
+  const bals = simulateBids(args, supply, assets, sellIndices, buyIndices, maxAuctionSizes, prices);
   return sellIndices.map((i: number) => bals[i]);
 };
 

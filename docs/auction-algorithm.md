@@ -106,10 +106,13 @@ The algorithm progresses through three types of auction rounds:
   - `limits.high` and kept-token `weights.high` stay at the rebalance's current values, holding kept-token surpluses aside so ejected tokens fill the deficits first
   - Ejected tokens get zero weights, so they can be sold in full
   - The low side follows the round target: the progression target before `finalStageAt`, 100% after
-- **Final-stage headroom** (`delta == 0`): auctions open above spot, so an ejected token that clears early returns more buy tokens than spot implies. If buy capacity at spot were exhausted before the ejected balance reached zero, the token would stay in the basket, and `openAuction()` narrows the rebalance permanently, so later rounds could not widen capacity again. The library simulates the contract's bid accounting at the worst pair price within the auction range and the declared price error, then adds only the missing buy capacity:
+- **Final-stage headroom** (`delta == 0`): auctions open above spot, so an ejected token that clears early returns more buy tokens than spot implies. If buy capacity at spot were exhausted before the ejected balance reached zero, the token would stay in the basket, and `openAuction()` narrows the rebalance permanently, so later rounds could not widen capacity again. The library simulates the contract's bid accounting at the worst pair price within the auction range and the declared price error (the full auction range if `priceError` is 0), then adds only the missing buy capacity:
   1. `weights.low` of kept tokens already in deficit, by a common factor, each within its on-chain weight range (native rebalances)
   2. `limits.low`, within the rebalance's limit range (tracking rebalances)
-- **Shortfall**: if the on-chain ranges are already too narrow, `metrics.ejectionShortfall` reports the USD value of ejected tokens that may not clear
+  - Capacity is sized for what one auction can sell: a remainder left by `maxAuctionSize` clears in a later EJECT round, which sizes its own headroom
+  - Raised floors are permanent. With several kept tokens, bidders choose which one to deliver, and a token filled past its target could not be sold back down in FINAL. So a raise above 0.1% is not committed yet: the round sizes at spot, fills shrink the ejected remainder, and a later round adds the (now small) headroom. With a single kept token, the full headroom is committed at once
+- **Shortfall**: if the on-chain ranges are already too narrow, `metrics.ejectionShortfall` reports the USD value of ejected tokens that may not clear at sizing prices
+- **Liveness**: kept-token surpluses stay held aside for as long as the ejection lasts. If an ejected token finds no bidders, the rest of the rebalance waits for it
 - **Target**: The progression target; once the ejection completes, the next round is PROGRESS or FINAL
 
 ### 2. Progress Round (`PROGRESS`)
@@ -260,10 +263,10 @@ This example shows how limits change while weights stay constant throughout.
 - Low limit of 0.9 constrained the first auction
 - Progression: 95% (reached finalStageAt threshold)
 - Round: EJECT (USDC still holds value), with delta = 0
-- New Limits: {low: slightly above 1e18, spot: 1e18 or above, high: 1.11e18}
-  - `low` carries just enough headroom for the remaining USDC to clear at the auction start price
+- New Limits: {low: 1e18, spot: 1e18, high: 1.11e18}
   - `high` stays put, so DAI/USDT surpluses are not sold yet
-- Action: Sell remaining USDC to zero
+  - Clearing all the USDC at the start price would need ~1.2% more buy capacity, shared by DAI and USDT. That is above 0.1%, so it is not committed yet
+- Action: Sell USDC; a fill above spot leaves a small remainder, and the next EJECT round raises `low` just enough for it to clear at the start price
 - Result: [0 USDC, ~0.5 DAI, ~0.5 USDT] by value; a FINAL round follows only if DAI/USDT still deviate from target
 
 **Key Insight**: Throughout this rebalance, weights never changed. Only limits varied to achieve the target composition through the relationship `balance = weight × limit`.
@@ -301,9 +304,9 @@ This example shows how weights change while limits stay constant.
 - Round: EJECT (USDC still holds value), with delta = 0
 - New Weights:
   - USDC: {low: 0, spot: 0, high: 0}
-  - DAI: low and spot slightly above 5e26 (headroom for the remaining USDC, since limits cannot move), high stays 5.55e26
-  - USDT: low and spot slightly above 5e14, high stays 5.55e14
-- Action: Sell remaining USDC to zero
+  - DAI: {low: 5e26, spot: 5e26, high: 5.55e26}, high held
+  - USDT: {low: 5e14, spot: 5e14, high: 5.55e14}, high held
+- Action: Sell USDC; if a fill above spot leaves a remainder, the next EJECT round raises DAI/USDT `low` just enough for it to clear (limits cannot move)
 - Result: [0 USDC, ~0.5 DAI, ~0.5 USDT] by value; a FINAL round follows only if DAI/USDT still deviate from target
 
 **Key Insight**: Throughout this rebalance, limits never changed from 1e18. Only weights varied to achieve the target composition.

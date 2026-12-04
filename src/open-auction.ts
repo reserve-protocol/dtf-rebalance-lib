@@ -48,6 +48,11 @@ export const getTargetBasket = (
     const price = new Decimal(_prices[i]);
     const decimalScale = new Decimal(`1e${_decimals[i]}`);
 
+    // spot weight of 1 is the 5.0.0 deferWeights placeholder for a removal, see getStartRebalance()
+    if (initialWeight.spot == 1n) {
+      return new Decimal(0);
+    }
+
     // {USD/wholeBU} = D27{tok/BU} * {BU/wholeBU} / {tok/wholeTok} / D27 * {USD/wholeTok}
     return new Decimal(initialWeight.spot.toString()).div(decimalScale).mul(price).div(D9d);
   });
