@@ -75,7 +75,7 @@ export const getOpenAuction = (
   const initialSupply = new Decimal(_initialSupply.toString()).div(D18d);
 
   // {1} = D18{1} / D18
-  const targetBasket = _targetBasket.map((a) => new Decimal(a.toString()).div(D18d));
+  let targetBasket = _targetBasket.map((a) => new Decimal(a.toString()).div(D18d));
 
   // {USD/wholeTok}
   const prices = _prices.map((a) => new Decimal(a.toString()));
@@ -176,6 +176,30 @@ export const getOpenAuction = (
     } else if (weight.high == 0n) {
       ejectionIndices.push(i);
     }
+  }
+
+  // ejected tokens sell into the tokens that stay, so at least one must stay
+  if (
+    rebalance.tokens.every(
+      (params: TokenRebalanceParams, i: number) => !params.inRebalance || ejectionIndices.includes(i),
+    )
+  ) {
+    throw new Error("every token in the rebalance would be ejected: targetBasket needs a positive entry to buy into");
+  }
+
+  // a positive target on a token whose range only allows zero goes to the tokens that stay, which would otherwise all
+  // stop short of their share of the ejected value
+  // {1}
+  const ejectedTarget = ejectionIndices.reduce((sum: DecimalType, i: number) => sum.add(targetBasket[i]), ZERO);
+  if (ejectedTarget.gt(ZERO)) {
+    const keptTarget = targetBasket.reduce(
+      (sum: DecimalType, portion: DecimalType, i: number) => (ejectionIndices.includes(i) ? sum : sum.add(portion)),
+      ZERO,
+    );
+
+    targetBasket = targetBasket.map((portion: DecimalType, i: number) =>
+      ejectionIndices.includes(i) ? ZERO : portion.div(keptTarget),
+    );
   }
 
   // {1} = {wholeTok/wholeShare} * {USD/wholeTok} / {USD/wholeShare}
@@ -404,12 +428,17 @@ export const getOpenAuction = (
 
   // D27{nanoUSD/tok}
   const newPrices = rebalance.tokens.map((params: TokenRebalanceParams, i: number) => {
+    // getRebalance() returns basket tokens outside the rebalance with zero prices; they are not auctioned
+    if (!params.inRebalance) {
+      return params.price;
+    }
+
     // D27{nanoUSD/tok} = {USD/wholeTok} * {nanoUSD/USD} * D27 / {tok/wholeTok}
     const spotPrice = bn(prices[i].mul(D9d).mul(D27d).div(decimalScale[i]));
 
     if (spotPrice < params.price.low || spotPrice > params.price.high) {
       throw new Error(
-        `Token ${rebalance.tokens[i]}: spot price ${spotPrice.toString()} out of bounds relative to initial range [${params.price.low.toString()}, ${params.price.high.toString()}]! auction launcher MUST closeRebalance to prevent loss!`,
+        `Token ${params.token}: spot price ${spotPrice.toString()} out of bounds relative to initial range [${params.price.low.toString()}, ${params.price.high.toString()}]! auction launcher MUST closeRebalance to prevent loss!`,
       );
     }
 
@@ -499,6 +528,15 @@ export const getOpenAuction = (
       console.log("newWeights (with ejection headroom)", newWeights);
     }
   }
+
+  // a token that stays keeps a positive spot weight: rounding, or the ejection headroom caps, must not set it to zero,
+  // which would eject it, and which an unrestricted reopen would make permanent
+  // within range: its weight range does not only allow zero, or it would be ejected
+  newWeights.forEach((weight: WeightRange, i: number) => {
+    if (rebalance.tokens[i].inRebalance && !ejectionIndices.includes(i) && weight.spot == 0n) {
+      newWeights[i] = { low: weight.low, spot: 1n, high: weight.high > 1n ? weight.high : 1n };
+    }
+  });
 
   // ================================================================
 

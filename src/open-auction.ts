@@ -61,9 +61,21 @@ export const getTargetBasket = (
   );
 
   const totalValue = vals.reduce((a, b, i) => (isPlaceholder[i] ? a : a.add(b)), new Decimal(0));
+  if (totalValue.lte(0)) {
+    // e.g. real weights of 1, which read as placeholders
+    throw new Error("no token has a target weight: pass the intended target basket to getOpenAuction() instead");
+  }
 
   // D18{1} = {USD/wholeBU} / {USD/wholeBU} * D18
-  return vals.map((val: DecimalType, i: number) => (isPlaceholder[i] ? 0n : bn(val.div(totalValue).mul(D18d))));
+  // a token with a target never rounds to zero, which would eject it
+  return vals.map((val: DecimalType, i: number) => {
+    if (isPlaceholder[i]) {
+      return 0n;
+    }
+
+    const portion = bn(val.div(totalValue).mul(D18d));
+    return portion == 0n && val.gt(0) ? 1n : portion;
+  });
 };
 
 /**

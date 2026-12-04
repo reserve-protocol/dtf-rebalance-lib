@@ -248,6 +248,11 @@ export async function doAuctions(
     allBids.sort((a: any, b: any) => getBidValue(b, rebalancePricesRec) - getBidValue(a, rebalancePricesRec));
 
     while (allBids.length > 0 && getBidValue(allBids[0], rebalancePricesRec) >= 1) {
+      // mint, approve, and bid each mine a block: a bid that would land after the auction ends is not made
+      if (BigInt(await time.latest()) + 3n > end) {
+        break;
+      }
+
       const bid = allBids[0];
 
       const buyTokenContract = mockedTokensRec[bid[1]] as unknown as Contract;

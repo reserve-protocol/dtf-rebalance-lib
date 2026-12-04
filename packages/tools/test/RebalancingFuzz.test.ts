@@ -149,6 +149,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
         // bid anywhere in the auction: early bids return the most buy tokens per sell token, which ejections must absorb
         // (leave room at the end for several bids, each in its own block)
         const bidAt = Math.random() * 0.9;
+        console.log(`⏱️  bidding ${(bidAt * 100).toFixed(1)}% into each auction`);
 
         // Execute the auctions
         await doAuctions(

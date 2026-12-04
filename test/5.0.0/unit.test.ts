@@ -2655,4 +2655,273 @@ describe("Final-stage ejection headroom", () => {
       /does not reach zero/,
     );
   });
+
+  // a 5.0.0 rebalance as getRebalance() returns it after getStartRebalance()
+  const startRebalanceOf = (
+    supply: bigint,
+    tokens: string[],
+    assets: bigint[],
+    decimals: bigint[],
+    targetBasket: bigint[],
+    native: boolean,
+    deferWeights: boolean,
+  ): Rebalance => {
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply,
+      tokens,
+      assets,
+      decimals,
+      targetBasket,
+      tokens.map(() => 1),
+      tokens.map(() => 0.1),
+      tokens.map(() => 1e12),
+      native,
+      deferWeights,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    return {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+  };
+
+  it("a basket token outside the rebalance does not block the auction", () => {
+    const supply = bn("100e18");
+    const rebalance = startRebalanceOf(
+      supply,
+      ["E", "B", "outside"],
+      [bn("100e18"), 0n, 0n],
+      [18n, 18n, 18n],
+      [0n, bn("1e18"), 0n],
+      false,
+      false,
+    );
+
+    // getRebalance() returns basket tokens outside the rebalance with zero weights, prices, and size caps
+    rebalance.tokens[2] = {
+      token: "outside",
+      weight: { low: 0n, spot: 0n, high: 0n },
+      price: { low: 0n, high: 0n },
+      maxAuctionSize: 0n,
+      inRebalance: false,
+    };
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [bn("100e18"), 0n, 0n],
+      [0n, bn("1e18"), 0n],
+      [bn("5e18"), bn("95e18"), 0n],
+      [18n, 18n, 18n],
+      [1, 1, 1],
+      [0.01, 0.01, 0.01],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.deepEqual(args.tokens, ["E", "B"]);
+  });
+
+  it("a token whose range only allows zero is ejected, and its stale target goes to the tokens that stay", () => {
+    const supply = bn("100e18");
+    const assets = [bn("5e18"), bn("47.5e18"), bn("47.5e18")];
+    const rebalance = startRebalanceOf(
+      supply,
+      ["E", "A", "B"],
+      [bn("100e18"), 0n, 0n],
+      [18n, 18n, 18n],
+      [0n, bn("0.5e18"), bn("0.5e18")],
+      false,
+      false,
+    );
+    assert.deepEqual(rebalance.tokens[0].weight, { low: 0n, spot: 0n, high: 0n });
+
+    // a positive target for E, as if from a stale basket
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [bn("100e18"), 0n, 0n],
+      [bn("0.1e18"), bn("0.45e18"), bn("0.45e18")],
+      assets,
+      [18n, 18n, 18n],
+      [1, 1, 1],
+      [0, 0, 0],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.deepEqual(args.newWeights[0], { low: 0n, spot: 0n, high: 0n });
+    assert.deepEqual(simulateBids(args, supply, assets, [0], [1, 2]), [0n, bn("50e18"), bn("50e18")]);
+  });
+
+  it("a kept token whose weight rounds to zero keeps a spot weight of 1", () => {
+    // one unit of an indivisible token across a billion shares: 10% of the basket is 0.4 units
+    const supply = bn("1e27");
+    const rebalance = startRebalanceOf(
+      supply,
+      ["X", "Y"],
+      [4n, 0n],
+      [0n, 0n],
+      [bn("0.25e18"), bn("0.75e18")],
+      true,
+      true,
+    );
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [4n, 0n],
+      [bn("0.1e18"), bn("0.9e18")],
+      [1n, 3n],
+      [0n, 0n],
+      [1, 1],
+      [0, 0],
+      0.9,
+    );
+
+    assert.notEqual(metrics.round, AuctionRound.EJECT);
+    assert.equal(args.newWeights[0].spot, 1n);
+    assert.deepEqual(simulateBids(args, supply, [1n, 3n], [0], [1]), [1n, 3n]);
+  });
+
+  it("the ejection headroom cap does not set a kept token's spot weight to zero", () => {
+    // a weight unit of A or B is 1000 whole units: none fits under A's cap at its 20% target
+    const supply = bn("1e30");
+    const rebalance = startRebalanceOf(
+      supply,
+      ["E", "A", "B"],
+      [bn("3000e18"), 0n, 0n],
+      [18n, 0n, 0n],
+      [0n, bn("0.2e18"), bn("0.8e18")],
+      true,
+      true,
+    );
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [bn("3000e18"), 0n, 0n],
+      [0n, bn("0.2e18"), bn("0.8e18")],
+      [bn("150e18"), 600n, 2250n],
+      [18n, 0n, 0n],
+      [1, 1, 1],
+      [0, 0, 0],
+      0.85,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert(args.newWeights[1].spot > 0n, `${args.newWeights[1].spot}`);
+    assert(args.newWeights[2].spot > 0n, `${args.newWeights[2].spot}`);
+  });
+
+  it("throws when every token in the rebalance would be ejected", () => {
+    assert.throws(
+      () =>
+        getOpenAuction(
+          FolioVersion.V5,
+          startDeferredABC(),
+          bn("100e18"),
+          bn("100e18"),
+          [bn("30e18"), bn("30e18"), bn("40e18")],
+          [0n, 0n, 0n],
+          [bn("30e18"), bn("30e18"), bn("40e18")],
+          [18n, 18n, 18n],
+          [1, 1, 1],
+          [0.01, 0.01, 0.01],
+          0.9,
+        ),
+      /every token in the rebalance would be ejected/,
+    );
+  });
+
+  it("getTargetBasket: throws when every weight reads as a placeholder", () => {
+    // real 50/50 weights of 1: one unit of each indivisible token across a billion shares
+    const rebalance = startRebalanceOf(
+      bn("1e27"),
+      ["X", "Y"],
+      [1n, 1n],
+      [0n, 0n],
+      [bn("0.5e18"), bn("0.5e18")],
+      true,
+      true,
+    );
+    assert.deepEqual(
+      rebalance.tokens.map((params) => params.weight.spot),
+      [1n, 1n],
+    );
+
+    assert.throws(
+      () =>
+        getTargetBasket(
+          rebalance.tokens.map((params) => params.weight),
+          [1, 1],
+          [0n, 0n],
+          false,
+        ),
+      /no token has a target weight/,
+    );
+  });
+
+  it("getTargetBasket: a held token never rounds to a zero target", () => {
+    // a fixed holding worth less than one D18 quantum of the basket
+    const targetBasket = getTargetBasket(
+      [
+        { low: bn("1e9"), spot: bn("1e9"), high: bn("1e9") },
+        { low: bn("999999999999999999e9"), spot: bn("999999999999999999e9"), high: bn("999999999999999999e9") },
+      ],
+      [0.4, 1],
+      [18n, 18n],
+      false,
+    );
+
+    assert.equal(targetBasket[0], 1n);
+  });
+
+  it("several kept tokens: finds a limit between the ends where coarse weights reach their caps", () => {
+    // weights fixed at 1000 units of indivisible A and B: E's $1 needs one more unit, which no weight can add, and
+    // fitting the weights to the 1001-unit caps rounds it away at the highest limit
+    const supply = bn("1e27");
+    const assets = [bn("1e18"), 1000n, 1000n];
+    const rebalance = startRebalanceOf(
+      supply,
+      ["E", "A", "B"],
+      [bn("2000e18"), 0n, 0n],
+      [18n, 0n, 0n],
+      [0n, bn("0.5e18"), bn("0.5e18")],
+      true,
+      true,
+    );
+    rebalance.limits.high = bn("2e18");
+    rebalance.tokens[1].weight.high = 1000n;
+    rebalance.tokens[2].weight.high = 1000n;
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [bn("2000e18"), 0n, 0n],
+      [0n, bn("0.5e18"), bn("0.5e18")],
+      assets,
+      [18n, 0n, 0n],
+      [1, 1, 1],
+      [0, 0, 0],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.equal(simulateBids(args, supply, assets, [0], [1, 2])[0], 0n);
+  });
 });

@@ -317,11 +317,32 @@ export const applyEjectionHeadroom = (
   const valueOf = (bals: bigint[]): bigint =>
     bals.reduce((sum: bigint, bal: bigint, i: number) => sum + bal * sizingPrices[i].high, 0n);
 
-  // {tok} the least each ejected token can be left with in this auction: usually with limits.low as high as the caps
-  // allow, but where a weight unit spans whole token units, fitting weights to the caps there can round capacity away
-  const atMaxLimit = unsellableAt(candidateAt(maxLimitLow, maxWeights));
-  const atBaseLimit = unsellableAt(candidateAt(baseLow, maxWeights));
-  const target = valueOf(atBaseLimit) < valueOf(atMaxLimit) ? atBaseLimit : atMaxLimit;
+  // D18{BU/share} limits.low worth trying: usually as high as the caps allow, but where a weight unit spans whole token
+  // units, fitting weights to the caps rounds capacity away, at the top and in between. Each capped token's highest
+  // weight reaches its cap exactly at one limit; the round's own limit is the other end
+  const limitCandidates = [
+    baseLow,
+    ...indices.flatMap((j: number) => {
+      const cap = balanceCaps[j];
+      if (cap === undefined || weightBounds[j].high == 0n) {
+        return [];
+      }
+
+      const low = maxProduct(cap) / weightBounds[j].high;
+      return low > baseLow && low < maxLimitLow ? [low] : [];
+    }),
+  ];
+
+  // {tok} the least each ejected token can be left with in this auction, and a limits.low that gets there
+  let target = unsellableAt(candidateAt(maxLimitLow, maxWeights));
+  let targetLow = maxLimitLow;
+  for (const low of limitCandidates) {
+    const left = unsellableAt(candidateAt(low, maxWeights));
+    if (valueOf(left) < valueOf(target)) {
+      target = left;
+      targetLow = low;
+    }
+  }
 
   const reachesTarget = (candidate: Candidate): boolean =>
     unsellableAt(candidate).every((bal: bigint, i: number) => bal <= target[i]);
@@ -358,9 +379,9 @@ export const applyEjectionHeadroom = (
     // === 2. limits ===
 
     if (!reachesTarget(chosen)) {
-      // reachable: stage 1 stopped short of `target`, so it comes from maxLimitLow with maxWeights
+      // reachable: stage 1 stopped short of `target`, so it comes from targetLow with maxWeights
       let lo = baseLow;
-      let hi = maxLimitLow;
+      let hi = targetLow;
       while (hi - lo > 1n) {
         const mid = (lo + hi) / 2n;
         if (reachesTarget(candidateAt(mid, weights))) {

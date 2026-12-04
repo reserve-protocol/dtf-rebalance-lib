@@ -206,4 +206,43 @@ describe("Folio 6.0.0 paths", () => {
       { message: "Folio 6.0.0 openAuction requires auctionLength" },
     );
   });
+
+  it("ejects a token the caller drops at openAuction from its first auction", () => {
+    const folio = [bn("0.2e6"), bn("0.4e18"), bn("0.4e6")];
+    const startArgs = getStartRebalance(
+      FolioVersion.V6,
+      supply,
+      tokens,
+      folio,
+      decimals,
+      [bn("0.2e18"), bn("0.4e18"), bn("0.4e18")],
+      prices,
+      [0.1, 0.1, 0.1],
+      tokens.map(() => 1e12),
+      true,
+      true,
+    ) as StartRebalanceArgsPartial;
+    assert(startArgs.tokens[0].weight.spot > 0n, "USDC is not a removal at start");
+
+    const rebalance: Rebalance = { ...getV6Rebalance(), tokens: startArgs.tokens, limits: startArgs.limits };
+
+    const [openAuctionArgs, metrics] = getOpenAuction(
+      FolioVersion.V6,
+      rebalance,
+      supply,
+      supply,
+      folio,
+      [0n, bn("0.5e18"), bn("0.5e18")],
+      folio,
+      decimals,
+      prices,
+      [0.1, 0.1, 0.1],
+      0.9,
+      false,
+      3600n,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.deepEqual(openAuctionArgs.newWeights[0], { low: 0n, spot: 0n, high: 0n });
+  });
 });
