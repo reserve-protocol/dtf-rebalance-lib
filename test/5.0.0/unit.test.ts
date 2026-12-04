@@ -2726,6 +2726,23 @@ describe("Final-stage ejection headroom", () => {
 
     assert.equal(metrics.round, AuctionRound.EJECT);
     assert.deepEqual(args.tokens, ["E", "B"]);
+
+    // stale positive targets on E and on the outside token go to B, and the outside token needs no price
+    const [staleArgs] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [bn("100e18"), 0n, 0n],
+      [bn("0.1e18"), bn("0.5e18"), bn("0.4e18")],
+      [bn("5e18"), bn("95e18"), 0n],
+      [18n, 18n, 18n],
+      [1, 1, 0],
+      [0.01, 0.01, 0.01],
+      0.9,
+    );
+
+    assert.deepEqual(staleArgs, args);
   });
 
   it("a token whose range only allows zero is ejected, and its stale target goes to the tokens that stay", () => {

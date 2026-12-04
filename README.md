@@ -32,7 +32,7 @@ Rebalancing is a two-phase process:
 
 Each call to `getOpenAuction()` produces one of three round types:
 
-- **EJECT** -- Sells tokens that are being dropped from the basket entirely (weight target is zero). Runs first if applicable, and continues past `finalStageAt` until the ejection completes. Kept-token surpluses are held aside so ejected tokens fill the deficits first. In the final stage, buy capacity is raised just enough for the remaining ejected balance to clear in full at the auction start price; with several kept tokens, by at most 0.1% (or up to the next whole unit of an indivisible token) per kept token per round, so no kept token can be overfilled past what FINAL can correct.
+- **EJECT** -- Sells tokens that are being dropped from the basket entirely (weight target is zero). Runs first if applicable, and continues past `finalStageAt` until the ejection completes. Kept-token surpluses are held aside so ejected tokens fill the deficits first. In the final stage, buy capacity is raised just enough for the remaining ejected balance to clear in full at the auction start price; with several kept tokens, by at most 0.1% (or up to the next whole unit of an indivisible token) per kept token per round, which bounds how far bidders can overfill one kept token at another's expense; FINAL cannot sell a token below a floor that is already committed.
 - **PROGRESS** -- The main phase. Moves the portfolio toward the target in controlled steps, with each step bounded by `maxAuctionSize` and a progression target.
 - **FINAL** -- Once progression crosses the `finalStageAt` threshold and no ejection remains, tightens bounds to zero spread and finishes the rebalance.
 
@@ -91,6 +91,6 @@ Folio `V6` uses the same rebalance math as `V5`, plus protocol ABI differences: 
 
 ## Utility functions
 
-- **`getTargetBasket(weights, prices, decimals)`** -- Computes the D18 target basket proportions from initial weights and prices. A 5.0.0 `deferWeights` removal placeholder (`{0, 1, MAX_WEIGHT}`) reads as a zero target, so real weights of 1 are indistinguishable from it, and it throws if every token reads that way; with `deferWeights`, pass the intended target to `getOpenAuction()` instead where it differs. A token with a nonzero weight never rounds to a zero target.
+- **`getTargetBasket(weights, prices, decimals)`** -- Computes the D18 target basket proportions from initial weights and prices. A 5.0.0 `deferWeights` removal placeholder (`{0, 1, MAX_WEIGHT}`) reads as a zero target, so real weights of 1 are indistinguishable from it, and it throws if every token reads that way; with `deferWeights`, pass the intended target to `getOpenAuction()` instead where it differs. A token with a nonzero weight never rounds to a zero target, so a tiny weight stays in the basket rather than being ejected.
 - **`getBasketDistribution(balances, prices, decimals)`** -- Returns the D18 value distribution across tokens given current balances and prices.
 - **`getBasketAccuracy(balances, prices, decimals, weights)`** -- Returns a 0-to-1 score measuring how closely current balances match the target weights.

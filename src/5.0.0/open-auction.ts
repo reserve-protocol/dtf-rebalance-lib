@@ -81,7 +81,13 @@ export const getOpenAuction = (
   const prices = _prices.map((a) => new Decimal(a.toString()));
   for (let i = 0; i < prices.length; i++) {
     if (prices[i].lte(ZERO)) {
-      throw new Error(`missing price for token ${rebalance.tokens[i]}`);
+      // getRebalance() returns basket tokens outside the rebalance too; their prices are never used
+      if (!rebalance.tokens[i].inRebalance) {
+        prices[i] = ONE;
+        continue;
+      }
+
+      throw new Error(`missing price for token ${rebalance.tokens[i].token}`);
     }
   }
 
@@ -187,18 +193,23 @@ export const getOpenAuction = (
     throw new Error("every token in the rebalance would be ejected: targetBasket needs a positive entry to buy into");
   }
 
-  // a positive target on a token whose range only allows zero goes to the tokens that stay, which would otherwise all
-  // stop short of their share of the ejected value
+  // only tokens that stay in the rebalance are bought: a positive target on an ejected token (whose range only allows
+  // zero) or on a token outside the rebalance goes to them, pro rata, or every one of them would stop short
+  const isBought = (i: number): boolean => rebalance.tokens[i].inRebalance && !ejectionIndices.includes(i);
+
   // {1}
-  const ejectedTarget = ejectionIndices.reduce((sum: DecimalType, i: number) => sum.add(targetBasket[i]), ZERO);
-  if (ejectedTarget.gt(ZERO)) {
-    const keptTarget = targetBasket.reduce(
-      (sum: DecimalType, portion: DecimalType, i: number) => (ejectionIndices.includes(i) ? sum : sum.add(portion)),
+  const unboughtTarget = targetBasket.reduce(
+    (sum: DecimalType, portion: DecimalType, i: number) => (isBought(i) ? sum : sum.add(portion)),
+    ZERO,
+  );
+  if (unboughtTarget.gt(ZERO)) {
+    const boughtTarget = targetBasket.reduce(
+      (sum: DecimalType, portion: DecimalType, i: number) => (isBought(i) ? sum.add(portion) : sum),
       ZERO,
     );
 
     targetBasket = targetBasket.map((portion: DecimalType, i: number) =>
-      ejectionIndices.includes(i) ? ZERO : portion.div(keptTarget),
+      isBought(i) ? portion.div(boughtTarget) : ZERO,
     );
   }
 
