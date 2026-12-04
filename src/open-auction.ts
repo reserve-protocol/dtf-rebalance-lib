@@ -2,7 +2,7 @@ import { Decimal } from "./utils";
 
 import type { Decimal as DecimalType } from "decimal.js-light";
 
-import { bn, D9d, D18d } from "./numbers";
+import { bn, D9d, D18d, D27n } from "./numbers";
 import { AuctionMetrics, FolioVersion, OpenAuctionArgs, WeightRange } from "./types";
 
 import { Rebalance as Rebalance_4_0_0 } from "./4.0.0/types";
@@ -61,11 +61,14 @@ export const getTargetBasket = (
 
   const totalValue = vals.reduce((a, b) => a.add(b));
 
-  // spot weight of 1 is also the 5.0.0 deferWeights placeholder for a removal, see getStartRebalance()
-  // the two are indistinguishable on-chain: treat it as a removal unless it would hold a material share of value
+  // {0, 1, MAX_WEIGHT} is the 5.0.0 deferWeights placeholder for a removal, see getStartRebalance(), but also a
+  // deferred target that rounds to a spot weight of 1: treat it as a removal unless it would hold a material share
   const isRemoval = vals.map(
     (val: DecimalType, i: number) =>
-      _initialWeights[i].spot == 1n && val.div(totalValue).lt(REMOVAL_PLACEHOLDER_MAX_PORTION),
+      _initialWeights[i].low == 0n &&
+      _initialWeights[i].spot == 1n &&
+      _initialWeights[i].high == D27n * D27n &&
+      val.div(totalValue).lt(REMOVAL_PLACEHOLDER_MAX_PORTION),
   );
 
   const keptValue = vals.reduce((a, b, i) => (isRemoval[i] ? a : a.add(b)), new Decimal(0));

@@ -61,9 +61,9 @@ interface Candidate {
  *
  * Simulates RebalancingLib.getBid() with every bid at the highest pair price the auction can reach within the
  * declared price error, and raises buy capacity only by the amount that is missing:
- *   1. weights.low of tokens already in deficit, by a common factor, each within its on-chain range
+ *   1. weights.low of kept tokens with room to buy more, by a common factor, each within its on-chain range
  *   2. limits.low, within the rebalance range
- * Tokens that are not in deficit keep their sell floors, so their surpluses remain sellable in the next round.
+ * Sell floors stay where they are, so kept surpluses remain sellable in the next round.
  *
  * Capacity is sized for what this auction can sell: whatever maxAuctionSize leaves behind clears in a later
  * EJECT round, which sizes its own headroom.
@@ -198,10 +198,9 @@ export const applyEjectionHeadroom = (
     return indices.map((i: number) => (isEjected(i) ? assets[i] - (sellable[i] - sellRemaining[i]) : 0n));
   };
 
-  const limitsAt = (low: bigint): RebalanceLimits => {
-    const spot = newLimits.spot > low ? newLimits.spot : low;
-    return { low, spot, high: newLimits.high > spot ? newLimits.high : spot };
-  };
+  // headroom applies at delta 0, where limits.spot == limits.low: spot follows low, so that an unrestricted
+  // reopen, which collapses the ranges to spot, sees the same buy limits
+  const limitsAt = (low: bigint): RebalanceLimits => ({ low, spot: low, high: max(newLimits.high, low) });
 
   // D18{BU/share} the highest limits.low the rebalance allows
   const rangeLimitLow = max(rebalanceLimits.high, newLimits.low);
@@ -258,12 +257,17 @@ export const applyEjectionHeadroom = (
       : min(highest, maxProduct(cap) / weightBounds[j].low);
   }, rangeLimitLow);
 
-  // capped weights.low come down as limits.low rises, as far as their ranges allow
+  // capped weights.low and weights.spot come down as limits.low rises, as far as their ranges allow
   const candidateAt = (low: bigint, weights: WeightRange[]): Candidate => ({
     limits: limitsAt(low),
     weights: weights.map((weight: WeightRange, j: number) => {
       const highest = maxWeightLow(j, low);
-      return weight.low <= highest ? weight : { ...weight, low: max(highest, weightBounds[j].low) };
+      if (weight.spot <= highest) {
+        return weight;
+      }
+
+      const fitLow = weight.low <= highest ? weight.low : max(highest, weightBounds[j].low);
+      return { low: fitLow, spot: max(highest, fitLow), high: weight.high };
     }),
   });
 
@@ -274,19 +278,19 @@ export const applyEjectionHeadroom = (
 
   // === candidates ===
 
-  // tokens already in deficit, whose weights.low can rise
-  // unrounded: an indivisible token can be short of its target by less than one unit
-  const deficitIndices = indices.filter(
+  // kept tokens whose weights.low can rise into more buy capacity, within their range and cap: including tokens at
+  // target, and indivisible tokens short of their target by less than one unit
+  const buyerIndices = indices.filter(
     (j: number) =>
       isKept(j) &&
       base.weights[j].low > 0n &&
       base.weights[j].low < maxWeightLow(j, baseLow) &&
-      baseLow * base.weights[j].low * supply > assets[j] * D18n * D27n,
+      buyLimitBal(baseLow, maxWeightLow(j, baseLow)) > assets[j],
   );
 
   const weightsAt = (factor: DecimalType): WeightRange[] =>
     base.weights.map((weight: WeightRange, j: number) => {
-      if (!deficitIndices.includes(j)) {
+      if (!buyerIndices.includes(j)) {
         return weight;
       }
 
@@ -300,28 +304,36 @@ export const applyEjectionHeadroom = (
       return { low, spot, high: weight.high > spot ? weight.high : spot };
     });
 
-  // {1} enough to put every deficit token at its highest weight
-  const maxFactor = deficitIndices
+  // {1} enough to put every buyer at its highest weight
+  const maxFactor = buyerIndices
     .map((j: number) => new Decimal(maxWeightLow(j, baseLow).toString()).div(base.weights[j].low.toString()))
     .reduce((a, b) => (a.gt(b) ? a : b), ONE);
 
   const maxWeights = weightsAt(maxFactor);
-  const best = candidateAt(maxLimitLow, maxWeights);
 
-  // {tok} the least each ejected token can be left with in this auction
-  const target = getUnsellable(best.limits, best.weights);
+  const unsellableAt = (candidate: Candidate): bigint[] => getUnsellable(candidate.limits, candidate.weights);
+
+  // D27{nanoUSD} = {tok} * D27{nanoUSD/tok}
+  const valueOf = (bals: bigint[]): bigint =>
+    bals.reduce((sum: bigint, bal: bigint, i: number) => sum + bal * sizingPrices[i].high, 0n);
+
+  // {tok} the least each ejected token can be left with in this auction: usually with limits.low as high as the caps
+  // allow, but where a weight unit spans whole token units, fitting weights to the caps there can round capacity away
+  const atMaxLimit = unsellableAt(candidateAt(maxLimitLow, maxWeights));
+  const atBaseLimit = unsellableAt(candidateAt(baseLow, maxWeights));
+  const target = valueOf(atBaseLimit) < valueOf(atMaxLimit) ? atBaseLimit : atMaxLimit;
 
   const reachesTarget = (candidate: Candidate): boolean =>
-    getUnsellable(candidate.limits, candidate.weights).every((bal: bigint, i: number) => bal <= target[i]);
+    unsellableAt(candidate).every((bal: bigint, i: number) => bal <= target[i]);
 
   let chosen = base;
 
   if (!reachesTarget(chosen)) {
-    // === 1. weights of tokens already in deficit ===
+    // === 1. weights of kept tokens with room to buy more ===
 
     let weights = base.weights;
 
-    if (deficitIndices.length > 0) {
+    if (buyerIndices.length > 0) {
       if (reachesTarget(candidateAt(baseLow, maxWeights))) {
         // geometric: deferred weight ranges reach MAX_WEIGHT, so the factor can span many orders of magnitude
         let lo = ONE;
@@ -346,7 +358,7 @@ export const applyEjectionHeadroom = (
     // === 2. limits ===
 
     if (!reachesTarget(chosen)) {
-      // reachable: `target` is reached at maxLimitLow with maxWeights
+      // reachable: stage 1 stopped short of `target`, so it comes from maxLimitLow with maxWeights
       let lo = baseLow;
       let hi = maxLimitLow;
       while (hi - lo > 1n) {

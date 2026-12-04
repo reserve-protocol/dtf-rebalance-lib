@@ -1465,7 +1465,7 @@ describe("Final-stage ejection headroom", () => {
     assert(stranded > bn("1e17"), "expected the on-chain auction 91 limits to strand bsdETH");
 
     // tracking weights cannot move: limits.low carries the headroom, limits.high stays open for a later FINAL
-    assert(args.newLimits.low > onchainLimit);
+    assert.equal(args.newLimits.low, 926228109613890399n);
     assert.equal(args.newLimits.high, bgciRebalance.limits.high);
     assert.deepEqual(
       args.newWeights,
@@ -1566,7 +1566,7 @@ describe("Final-stage ejection headroom", () => {
     assertApproxEq(nextArgs.newLimits.low, bn("1.011728e18"));
   });
 
-  it("NATIVE: raises only deficit weights, spilling past a token at its upper bound", () => {
+  it("NATIVE: raises kept weights within their caps, spilling past a token at its upper bound", () => {
     const tokens = ["E", "A", "B", "C"];
     const targetBasket = [0n, bn("0.4e18"), bn("0.3e18"), bn("0.3e18")];
     const startArgs = getStartRebalance(
@@ -1619,19 +1619,19 @@ describe("Final-stage ejection headroom", () => {
       rebalance.tokens.map((t) => t.weight),
     );
 
-    // A is not in deficit: weights unchanged
-    assertApproxEq(args.newWeights[1].low, bn("4e26"));
-    assert.equal(args.newWeights[1].low, args.newWeights[1].spot);
+    // every kept token stays within 0.1% of its target; B stops at its bound and A, at target, takes a share
+    assert(
+      args.newWeights[1].low > bn("4e26") && args.newWeights[1].low <= bn("4.004e26"),
+      `${args.newWeights[1].low}`,
+    );
     assert.equal(args.newWeights[1].high, rebalance.tokens[1].weight.high);
-
-    // B is capped at its bound; C absorbs the rest, within the 0.1% shared headroom
     assert.equal(args.newWeights[2].low, bn("3.0009e26"));
     assert(
-      args.newWeights[3].low > bn("3.0024e26") && args.newWeights[3].low <= bn("3.003e26"),
+      args.newWeights[3].low > bn("3.0009e26") && args.newWeights[3].low <= bn("3.003e26"),
       `${args.newWeights[3].low}`,
     );
 
-    assert.deepEqual(getUnsellableAtAuctionStart(args, supply1, assets, [0], [2, 3]), [0n]);
+    assert.deepEqual(getUnsellableAtAuctionStart(args, supply1, assets, [0], [1, 2, 3]), [0n]);
   });
 
   it("several kept tokens: caps headroom that could leave the next FINAL short of target", () => {
@@ -2334,9 +2334,10 @@ describe("Final-stage ejection headroom", () => {
         c.finalStageAt ?? 0.9,
       );
 
-    // {tok} buy limit, as RebalancingLib.getBid() computes it
-    const buyLimit = (args: OpenAuctionArgs, j: number): bigint =>
-      (((args.newLimits.low * args.newWeights[j].low) / bn("1e18")) * supply) / bn("1e27");
+    // {tok} buy limit, as RebalancingLib.getBid() computes it; at spot, after an unrestricted reopen collapses the
+    // ranges to their spot values
+    const buyLimit = (args: OpenAuctionArgs, j: number, at: "low" | "spot" = "low"): bigint =>
+      (((args.newLimits[at] * args.newWeights[j][at]) / bn("1e18")) * supply) / bn("1e27");
 
     return { supply, rebalance, open, buyLimit };
   };
@@ -2364,6 +2365,10 @@ describe("Final-stage ejection headroom", () => {
     assert(buyLimit(args, 1) <= bn("100.1e18"), `A ${buyLimit(args, 1)}`);
     assert(buyLimit(args, 2) <= bn("25.025e18"), `B ${buyLimit(args, 2)}`);
     assert(buyLimit(args, 1) > bn("90e18"), "A can buy toward its target");
+
+    // an unrestricted reopen collapses the ranges to spot: the caps hold there too
+    assert(buyLimit(args, 1, "spot") <= bn("100.1e18"), `A spot ${buyLimit(args, 1, "spot")}`);
+    assert(buyLimit(args, 2, "spot") <= bn("25.025e18"), `B spot ${buyLimit(args, 2, "spot")}`);
 
     const [reopened] = open(narrowTo(rebalance, args), assets);
     assert.equal(buyLimit(reopened, 1), buyLimit(args, 1));
@@ -2499,5 +2504,62 @@ describe("Final-stage ejection headroom", () => {
       ),
       [0n, bn("1e18")],
     );
+  });
+
+  it("several kept tokens: a token at target can absorb the ejection within its cap", () => {
+    // A has no weight range and limits.low cannot rise past 1: only B, already at target, can take E
+    const { supply, rebalance, open, buyLimit } = ejectCase({
+      shares: "100",
+      decimals: [18n, 18n, 18n],
+      initialAssets: [bn("100e18"), 0n, 0n],
+      targetBasket: [0n, bn("0.5e18"), bn("0.5e18")],
+      prices: [1, 1, 1],
+      startPriceError: [0.1, 0, 0.1],
+      openPriceError: [0, 0, 0],
+      priceControl: PriceControl.ATOMIC_SWAP,
+      weightControl: true,
+    });
+    const assets = [bn("0.03e18"), bn("50e18"), bn("50.03e18")];
+
+    const [args, metrics] = open(rebalance, assets);
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert(buyLimit(args, 2) <= bn("50.08003e18"), `B ${buyLimit(args, 2)}`);
+    assert.equal(simulateBids(args, supply, assets, [0], [1, 2])[0], 0n);
+  });
+
+  it("several kept tokens: finds capacity that coarse weights round away at the highest limit", () => {
+    // one D27 weight unit is one indivisible token: at limits.low 2, weights within the caps cannot reach 1,001
+    const { supply, rebalance, open, buyLimit } = ejectCase({
+      shares: "1000000000",
+      decimals: [18n, 0n, 0n],
+      initialAssets: [bn("2000e18"), 0n, 0n],
+      targetBasket: [0n, bn("0.5e18"), bn("0.5e18")],
+      prices: [1, 1, 1],
+      startPriceError: [0.1, 0.1, 0.1],
+      openPriceError: [0, 0, 0],
+      priceControl: PriceControl.ATOMIC_SWAP,
+      weightControl: true,
+      deferWeights: true,
+    });
+    rebalance.limits.high = bn("2e18");
+    const assets = [bn("1e18"), 1000n, 1000n];
+
+    const [args] = open(rebalance, assets);
+    assert(buyLimit(args, 1) <= 1001n && buyLimit(args, 2) <= 1001n, `${buyLimit(args, 1)} ${buyLimit(args, 2)}`);
+    assert.equal(simulateBids(args, supply, assets, [0], [1, 2])[0], 0n);
+  });
+
+  it("getTargetBasket: keeps a weight of 1 outside the deferWeights placeholder range", () => {
+    // one $1,000 indivisible unit per 1e9 shares: tiny, but a weight range of {1, 1, 1} is never a placeholder
+    const targetBasket = getTargetBasket(
+      [
+        { low: 1n, spot: 1n, high: 1n },
+        { low: bn("1e27"), spot: bn("1e27"), high: bn("1e27") },
+      ],
+      [1000, 1],
+      [0n, 18n],
+      false,
+    );
+    assert(targetBasket[0] > 0n, `${targetBasket[0]}`);
   });
 });
