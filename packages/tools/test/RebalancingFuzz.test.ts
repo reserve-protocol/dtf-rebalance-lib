@@ -146,6 +146,10 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
         const maxSlippage = minSlippage + 0.002 + Math.random() * 0.004; // +0.2% to +0.6% more
         const swapSlippageRange: [number, number] = [minSlippage, maxSlippage];
 
+        // bid anywhere in the auction: early bids return the most buy tokens per sell token, which ejections must absorb
+        // (leave room at the end for several bids, each in its own block)
+        const bidAt = Math.random() * 0.9;
+
         // Execute the auctions
         await doAuctions(
           FolioVersion.V5,
@@ -161,6 +165,8 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
           false, // debug
           auctionPriceDeviation, // Pass random auction deviation
           swapSlippageRange, // Pass random slippage range
+          undefined, // tolerance
+          bidAt,
         );
       });
     }

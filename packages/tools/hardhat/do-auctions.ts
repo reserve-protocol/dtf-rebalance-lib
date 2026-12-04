@@ -38,6 +38,7 @@ export async function doAuctions(
   auctionPriceDeviation: number = 0.02,
   swapSlippageRange: [number, number] = [0.001, 0.005], // 0.1% to 0.5% default slippage
   tolerance: number = 1e-5,
+  bidAt: number = 0.5, // {1} fraction of each auction elapsed when bids land; earlier bids pay higher prices
 ) {
   const { folio, folioLensTyped } = contracts;
   const { bidder, auctionLauncher } = signers;
@@ -234,10 +235,10 @@ export async function doAuctions(
       await submitOpenAuctionForVersion(version, folio, signer, openAuctionArgsLocal);
     });
 
-    // advance time to midpoint of auction
+    // advance time to the bidding point of the auction
     const auctionId = (await folio.nextAuctionId()) - 1n;
     const [, start, end] = await folio.auctions(auctionId);
-    const bidTime = start + BigInt(end - start) / 2n;
+    const bidTime = start + BigInt(Math.floor(Number(end - start) * bidAt));
     await hre.network.provider.send("evm_setNextBlockTimestamp", [bidTime.toString()]);
     await hre.network.provider.send("evm_mine", []);
 
