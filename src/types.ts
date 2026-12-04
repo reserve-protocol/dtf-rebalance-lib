@@ -86,6 +86,8 @@ export enum AuctionRound {
  * @param surplusTokenSizes {USD} The USD size of the surplus token
  * @param deficitTokens The list of tokens in deficit
  * @param deficitTokenSizes {USD} The USD size of the deficit token
+ * @param ejectionShortfall {USD} Value of ejected tokens that cannot clear within the declared price error, even
+ *                          with the most buy headroom the on-chain ranges allow; nonzero means the ejection may strand
  */
 export interface AuctionMetrics {
   round: AuctionRound;
@@ -100,6 +102,8 @@ export interface AuctionMetrics {
   surplusTokenSizes: number[];
   deficitTokens: string[];
   deficitTokenSizes: number[];
+
+  ejectionShortfall?: number;
 }
 
 // All the args needed to call `folio.openAuction()`

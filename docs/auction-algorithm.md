@@ -101,12 +101,16 @@ The algorithm progresses through three types of auction rounds:
 ### 1. Eject Round (`EJECT`)
 
 - **Purpose**: Remove tokens with zero target weight from the portfolio
-- **Trigger**: When `portionBeingEjected > 0` (tokens have `weight.spot == 0`)
+- **Trigger**: When `portionBeingEjected > 0` (tokens with `weight.spot == 0` still hold value; with `deferWeights`, a removal starts at the placeholder `weight.spot == 1`). Takes precedence over PROGRESS and FINAL, including after `finalStageAt` is reached
 - **Special Handling**:
-  - Adds 10% buffer to high limits and weights
-  - Prevents selling all surpluses upfront
-  - Allows ejected tokens to fill deficits
-- **Target**: Either approaches `finalStageAt` or completes ejection
+  - `limits.high` and kept-token `weights.high` stay at the rebalance's current values, holding kept-token surpluses aside so ejected tokens fill the deficits first
+  - Ejected tokens get zero weights, so they can be sold in full
+  - The low side follows the round target: the progression target before `finalStageAt`, 100% after
+- **Final-stage headroom** (`delta == 0`): auctions open above spot, so an ejected token that clears early returns more buy tokens than spot implies. If buy capacity at spot were exhausted before the ejected balance reached zero, the token would stay in the basket, and `openAuction()` narrows the rebalance permanently, so later rounds could not widen capacity again. The library simulates the contract's bid accounting at the worst pair price within the auction range and the declared price error, then adds only the missing buy capacity:
+  1. `weights.low` of kept tokens already in deficit, by a common factor, each within its on-chain weight range (native rebalances)
+  2. `limits.low`, within the rebalance's limit range (tracking rebalances)
+- **Shortfall**: if the on-chain ranges are already too narrow, `metrics.ejectionShortfall` reports the USD value of ejected tokens that may not clear
+- **Target**: The progression target; once the ejection completes, the next round is PROGRESS or FINAL
 
 ### 2. Progress Round (`PROGRESS`)
 
@@ -118,10 +122,9 @@ The algorithm progresses through three types of auction rounds:
 ### 3. Final Round (`FINAL`)
 
 - **Purpose**: Complete the rebalance to 100%
-- **Trigger**: When approaching or exceeding `finalStageAt` threshold
+- **Trigger**: When approaching or exceeding `finalStageAt` threshold, and no ejection remains
 - **Target**: 100% completion (rebalanceTarget = 1)
 - **Delta**: 0 (no spread between low/high bounds)
-- **Ejection headroom**: If tokens being sold to zero still hold value, the buy side (`limits.low` for tracking, kept-token `weights.low` when limits cannot move) is raised so the full ejected balance can clear even at the auction start price. Without it, a fill above spot exhausts buy capacity and leaves the ejected token stranded in the basket; `openAuction()` narrows the rebalance permanently, so later rounds could not widen capacity again.
 
 ## Algorithm Flow
 
@@ -175,9 +178,9 @@ Before any auction can begin, `getStartRebalance()` prepares the initial rebalan
 
 3. **Determine Auction Round**
 
-   - Check for ejections first
-   - Then check progression thresholds
+   - Check progression thresholds
    - Default to FINAL if near completion
+   - Any remaining ejection overrides both with EJECT
 
 4. **Calculate New Limits**
 
@@ -251,15 +254,17 @@ This example shows how limits change while weights stay constant throughout.
 - New Limits: {low: 9.5e17, spot: 1e18, high: 1.11e18} (adjusted for delta)
 - Action: Sell USDC using limit-based pricing, buy DAI/USDT
 
-**Scenario 2 - Final Round:**
+**Scenario 2 - Final-Stage Ejection Round:**
 
 - Current Folio: [0.05 USDC, 0.475 DAI, 0.475 USDT] by value
 - Low limit of 0.9 constrained the first auction
 - Progression: 95% (reached finalStageAt threshold)
-- Round: FINAL (skipped PROGRESS since we hit finalStageAt)
-- New Limits: {low: 1e18, spot: 1e18, high: 1e18} (delta = 0)
-- Action: Sell remaining USDC, reach exact 50/50 DAI/USDT split
-- Final Result: [0 USDC, 0.5 DAI, 0.5 USDT] by value
+- Round: EJECT (USDC still holds value), with delta = 0
+- New Limits: {low: slightly above 1e18, spot: 1e18 or above, high: 1.11e18}
+  - `low` carries just enough headroom for the remaining USDC to clear at the auction start price
+  - `high` stays put, so DAI/USDT surpluses are not sold yet
+- Action: Sell remaining USDC to zero
+- Result: [0 USDC, ~0.5 DAI, ~0.5 USDT] by value; a FINAL round follows only if DAI/USDT still deviate from target
 
 **Key Insight**: Throughout this rebalance, weights never changed. Only limits varied to achieve the target composition through the relationship `balance = weight × limit`.
 
@@ -289,17 +294,17 @@ This example shows how weights change while limits stay constant.
   - DAI/USDT: adjusted ranges to enable trading
 - Action: Sell USDC using weight-based pricing, buy DAI/USDT
 
-**Scenario 2 - Final Round:**
+**Scenario 2 - Final-Stage Ejection Round:**
 
 - Current Folio: [0.05 USDC, 0.475 DAI, 0.475 USDT] by value
 - Progression: 95% (reached finalStageAt threshold)
-- Round: FINAL (skipped PROGRESS since we hit finalStageAt)
-- New Weights (delta = 0):
+- Round: EJECT (USDC still holds value), with delta = 0
+- New Weights:
   - USDC: {low: 0, spot: 0, high: 0}
-  - DAI: {low: 5e26, spot: 5e26, high: 5e26} (converged to spot)
-  - USDT: {low: 5e14, spot: 5e14, high: 5e14} (converged to spot)
-- Action: Sell remaining USDC, reach exact 50/50 DAI/USDT split
-- Final Result: [0 USDC, 0.5 DAI, 0.5 USDT] by value
+  - DAI: low and spot slightly above 5e26 (headroom for the remaining USDC, since limits cannot move), high stays 5.55e26
+  - USDT: low and spot slightly above 5e14, high stays 5.55e14
+- Action: Sell remaining USDC to zero
+- Result: [0 USDC, ~0.5 DAI, ~0.5 USDT] by value; a FINAL round follows only if DAI/USDT still deviate from target
 
 **Key Insight**: Throughout this rebalance, limits never changed from 1e18. Only weights varied to achieve the target composition.
 
@@ -355,4 +360,4 @@ The algorithm includes several safety checks:
 2. Non-launchers should use `folio.openAuctionUnrestricted()`
 3. The algorithm is stateless - each call recalculates from current state
 4. Prices should be passed differently for tracking vs native rebalances
-5. The 10% buffer in ejection rounds prevents premature surplus depletion
+5. EJECT rounds hold kept-token surpluses aside until the ejection completes, then a FINAL round sells them

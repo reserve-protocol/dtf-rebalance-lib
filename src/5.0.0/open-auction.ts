@@ -1,7 +1,7 @@
 import { Decimal } from "../utils";
 import type { Decimal as DecimalType } from "decimal.js-light";
 
-import { applyEjectionBuyHeadroom } from "../ejection-headroom";
+import { applyEjectionHeadroom } from "../ejection-headroom";
 import { bn, D9d, D18d, D27d, ONE, ZERO, D18n, D27n, EPSILON } from "../numbers";
 import { AuctionMetrics, AuctionRound, OpenAuctionArgs, PriceControl, PriceRange, WeightRange } from "../types";
 import { Rebalance, TokenRebalanceParams } from "./types";
@@ -159,7 +159,10 @@ export const getOpenAuction = (
 
   const ejectionIndices: number[] = [];
   for (let i = 0; i < rebalance.tokens.length; i++) {
-    if (rebalance.tokens[i].inRebalance && rebalance.tokens[i].weight.spot == 0n) {
+    const spotWeight = rebalance.tokens[i].weight.spot;
+
+    // spot weight of 1 is the deferWeights placeholder for a removal, see getStartRebalance()
+    if (rebalance.tokens[i].inRebalance && (spotWeight == 0n || (spotWeight == 1n && targetBasket[i].isZero()))) {
       ejectionIndices.push(i);
     }
   }
@@ -216,7 +219,7 @@ export const getOpenAuction = (
     .reduce((a, b) => a.add(b))
     .div(shareValue);
 
-  if (progression < initialProgression) {
+  if (progression.lt(initialProgression)) {
     if (debug) {
       console.log("progression < initialProgression", progression.toString(), initialProgression.toString());
     }
@@ -255,7 +258,8 @@ export const getOpenAuction = (
   }
 
   // EJECT -- used later to adjust weights.high and limits.high
-  if (portionBeingEjected.gt(EPSILON) && target.lt(ONE.sub(EPSILON))) {
+  // includes the final stage: hold kept-token surpluses aside until the ejection completes
+  if (portionBeingEjected.gt(EPSILON)) {
     round = AuctionRound.EJECT;
   }
 
@@ -339,7 +343,7 @@ export const getOpenAuction = (
 
       high:
         // hold surpluses aside if ejecting
-        round == AuctionRound.EJECT
+        round == AuctionRound.EJECT && !ejectionIndices.includes(i)
           ? params.weight.high
           : bn(
               idealWeight
@@ -437,26 +441,44 @@ export const getOpenAuction = (
 
   // ================================================================
 
-  // FINAL round: leave room for ejected tokens to clear above spot
+  // final-stage EJECT round: leave room for ejected tokens to clear above spot
 
-  if (round == AuctionRound.FINAL) {
-    const ejectionHeadroom = applyEjectionBuyHeadroom(
-      rebalance.tokens.map((params: TokenRebalanceParams) => params.inRebalance),
-      folio,
-      prices,
-      decimalScale,
-      shareValue,
-      newPrices,
-      rebalance.limits,
+  // {USD} value of ejected tokens that cannot clear even with the most headroom the on-chain ranges allow
+  let ejectionShortfall = ZERO;
+
+  if (round == AuctionRound.EJECT && delta.eq(ZERO)) {
+    const unsellable = applyEjectionHeadroom(
+      {
+        inRebalance: rebalance.tokens.map((params: TokenRebalanceParams) => params.inRebalance),
+        ejected: rebalance.tokens.map((_, i: number) => ejectionIndices.includes(i)),
+        assets: _assets,
+        supply: _supply,
+        prices,
+        priceError,
+        decimalScale,
+        auctionPrices: newPrices,
+        maxAuctionSizes: rebalance.tokens.map((params: TokenRebalanceParams) => params.maxAuctionSize),
+        rebalanceLimits: rebalance.limits,
+        weightBounds: rebalance.tokens.map((params: TokenRebalanceParams) => params.weight),
+      },
       newLimits,
-      rebalance.tokens.map((params: TokenRebalanceParams) => params.weight),
       newWeights,
     );
 
-    if (debug && ejectionHeadroom.gt(ZERO)) {
-      console.log("ejectionHeadroom", ejectionHeadroom.toString());
-      console.log("newLimits", newLimits);
-      console.log("newWeights", newWeights);
+    // {USD} = {tok} / {tok/wholeTok} * {USD/wholeTok}
+    ejectionShortfall = unsellable
+      .map((bal: bigint, i: number) => new Decimal(bal.toString()).div(decimalScale[i]).mul(prices[i]))
+      .reduce((a, b) => a.add(b), ZERO);
+
+    if (ejectionShortfall.gt(ZERO)) {
+      console.log(
+        `      ⚠️  $${ejectionShortfall.toFixed(2)} of ejected tokens may not clear: on-chain ranges too narrow`,
+      );
+    }
+
+    if (debug) {
+      console.log("newLimits (with ejection headroom)", newLimits);
+      console.log("newWeights (with ejection headroom)", newWeights);
     }
   }
 
@@ -555,6 +577,7 @@ export const getOpenAuction = (
       surplusTokenSizes: surplusTokenSizes,
       deficitTokens: deficitTokens,
       deficitTokenSizes: deficitTokenSizes,
+      ejectionShortfall: ejectionShortfall.toNumber(),
     },
   ];
 };

@@ -55,15 +55,19 @@ export const assertOpenAuctionArgsEqual = (a: OpenAuctionArgs, b: OpenAuctionArg
 
 const D18 = 10n ** 18n;
 const D27 = 10n ** 27n;
+const MAX_TOKEN_BUY_AMOUNT = 10n ** 36n;
 
 const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
+const minOf = (...xs: bigint[]): bigint => xs.reduce((a, b) => (a < b ? a : b));
 
 /**
- * Mirrors RebalancingLib.getBid() with every bid clearing at the auction start price, the best price for the Folio
+ * Mirrors RebalancingLib.getBid() in a single auction, with every bid at the pair price prices[i].high / prices[j].low
+ * (by default the auction start price, the best price for the Folio)
  *
- * Sells each token in `sellIndices` into the tokens in `buyIndices` until buy capacity runs out. Ignores maxAuctionSize.
+ * Sells each token in `sellIndices`, in order, into the tokens in `buyIndices` until buy capacity runs out.
+ * Indices refer to `args.tokens`; `assets` and `maxAuctionSizes` must be aligned with it.
  *
- * @returns {tok} The balance of each token in `sellIndices` that cannot be sold
+ * @returns {tok} The balance of each token in `sellIndices` left after all possible bids
  */
 export const getUnsellableAtAuctionStart = (
   args: OpenAuctionArgs,
@@ -71,27 +75,48 @@ export const getUnsellableAtAuctionStart = (
   assets: bigint[],
   sellIndices: number[],
   buyIndices: number[],
+  maxAuctionSizes: bigint[] = args.tokens.map(() => MAX_TOKEN_BUY_AMOUNT),
+  prices: PriceRange[] = args.newPrices,
 ): bigint[] => {
   const bals = [...assets];
+  const traded = assets.map(() => 0n);
 
-  return sellIndices.map((i: number) => {
+  const remaining = (i: number): bigint => (maxAuctionSizes[i] > traded[i] ? maxAuctionSizes[i] - traded[i] : 0n);
+
+  for (const i of sellIndices) {
     for (const j of buyIndices) {
       // {buyTok}
       const buyLimitBal = (((args.newLimits.low * args.newWeights[j].low) / D18) * supply) / D27;
-      const buyAvailable = buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n;
-
-      // D27{buyTok/sellTok}
-      const startPrice = ceilDiv(args.newPrices[i].high * D27, args.newPrices[j].low);
+      const buyAvailable = minOf(
+        buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n,
+        remaining(j),
+        MAX_TOKEN_BUY_AMOUNT,
+      );
 
       // {sellTok}
-      const sellAmount = [bals[i], (buyAvailable * D27) / startPrice].reduce((a, b) => (a < b ? a : b));
+      const sellLimitBal = ceilDiv(ceilDiv(args.newLimits.high * args.newWeights[i].high, D18) * supply, D27);
+      const sellAvailable = minOf(bals[i] > sellLimitBal ? bals[i] - sellLimitBal : 0n, remaining(i));
+
+      // D27{buyTok/sellTok}
+      const price = ceilDiv(prices[i].high * D27, prices[j].low);
+
+      // {sellTok}
+      const sellAmount = minOf(sellAvailable, (buyAvailable * D27) / price);
+      if (sellAmount == 0n) {
+        continue;
+      }
+
+      // {buyTok}
+      const bidAmount = ceilDiv(sellAmount * price, D27);
 
       bals[i] -= sellAmount;
-      bals[j] += ceilDiv(sellAmount * startPrice, D27);
+      bals[j] += bidAmount;
+      traded[i] += sellAmount;
+      traded[j] += bidAmount;
     }
+  }
 
-    return bals[i];
-  });
+  return sellIndices.map((i: number) => bals[i]);
 };
 
 export const assertValidOpenAuctionRanges = (

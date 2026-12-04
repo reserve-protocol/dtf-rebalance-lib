@@ -279,12 +279,12 @@ describe("NATIVE DTFs", () => {
           {
             low: bn("500000000000000000000000000"),
             spot: bn("500000000000000000000000000"),
-            high: bn("500000000000000000000000000"),
+            high: initialWeightsS1[1].high, // held aside until the ejection completes
           },
           {
             low: bn("500000000000000"),
             spot: bn("500000000000000"),
-            high: bn("500000000000000"),
+            high: initialWeightsS1[2].high, // held aside until the ejection completes
           },
         ],
         newPrices: defaultExpectedPrices_USDC_DAI_USDT,
@@ -390,7 +390,7 @@ describe("NATIVE DTFs", () => {
         auctionPriceError,
         finalStageAtForTest,
       );
-      // With high progression and negligible ejection, this is still EJECT round with delta=0
+      // With high progression and ejection remaining, this is still an EJECT round with delta=0
       // All inRebalance tokens are now returned regardless of surpluses/deficits
       assertOpenAuctionArgsEqual(openAuctionArgs, {
         rebalanceNonce: 1n,
@@ -400,12 +400,12 @@ describe("NATIVE DTFs", () => {
           {
             low: bn("500000000000000000000000000"),
             spot: bn("500000000000000000000000000"),
-            high: bn("500000000000000000000000000"),
+            high: initialWeightsS1[1].high, // held aside until the ejection completes
           },
           {
             low: bn("500000000000000"),
             spot: bn("500000000000000"),
-            high: bn("500000000000000"),
+            high: initialWeightsS1[2].high, // held aside until the ejection completes
           },
         ],
         newPrices: defaultExpectedPrices_USDC_DAI_USDT, // All token prices
@@ -606,7 +606,7 @@ describe("NATIVE DTFs", () => {
           {
             low: bn("1000000000000000"),
             spot: bn("1000000000000000"),
-            high: bn("1000000000000000"),
+            high: initialWeightsS2[0].high, // held aside until the ejection completes
           },
           initialWeightsS2[1],
           initialWeightsS2[2],
@@ -726,7 +726,7 @@ describe("NATIVE DTFs", () => {
         rebalanceNonce: 2n,
         tokens: tokens, // All tokens are returned
         newWeights: [
-          { low: bn("1000000000000000"), spot: bn("1000000000000000"), high: bn("1000000000000000") },
+          { low: bn("1000000000000000"), spot: bn("1000000000000000"), high: initialWeightsS2[0].high },
           initialWeightsS2[1], // DAI: unchanged (still 0)
           initialWeightsS2[2], // USDT: unchanged (still 0)
         ],
@@ -1282,12 +1282,13 @@ describe("Price Edge Cases in getOpenAuction", () => {
   });
 });
 
-describe("FINAL round buy headroom for ejections", () => {
-  it("TRACKING: USDC capacity covers the remaining ejected tokens at the auction start price", () => {
+describe("Final-stage ejection headroom", () => {
+  it("TRACKING: keeps the range open and clears the ejected tokens at the auction start price", () => {
     // same state as the 5.0.0 BGCI auction 91 regression, in the 4.0.0 shape
     const usdcWeight = 1419265238350584n;
     const supply = 114183335010034441643513n;
     const assets = [141899518539n, 4201571083830114726n, 2n];
+    const onchainLimit = 920256105209001720n;
 
     const rebalance: Rebalance = {
       nonce: 17n,
@@ -1323,9 +1324,15 @@ describe("FINAL round buy headroom for ejections", () => {
       0.95,
     );
 
-    assert.equal(metrics.round, AuctionRound.FINAL);
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.equal(metrics.ejectionShortfall, 0);
     assertValidOpenAuctionRanges(args, rebalance.limits, rebalance.weights);
-    assert(args.newLimits.low > 920256105209001720n);
+
+    const onchainArgs = { ...args, newLimits: { low: onchainLimit, spot: onchainLimit, high: onchainLimit } };
+    assert(getUnsellableAtAuctionStart(onchainArgs, supply, assets, [1], [0])[0] > bn("1e17"));
+
+    assert(args.newLimits.low > onchainLimit);
+    assert.equal(args.newLimits.high, rebalance.limits.high);
     assert.deepEqual(getUnsellableAtAuctionStart(args, supply, assets, [1, 2], [0]), [0n, 0n]);
   });
 });
