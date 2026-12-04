@@ -1634,7 +1634,7 @@ describe("Final-stage ejection headroom", () => {
     assert.deepEqual(getUnsellableAtAuctionStart(args, supply1, assets, [0], [2, 3]), [0n]);
   });
 
-  it("several kept tokens: defers headroom that could leave the next FINAL short of target", () => {
+  it("several kept tokens: caps headroom that could leave the next FINAL short of target", () => {
     const targetBasket = [0n, bn("0.5e18"), bn("0.5e18")];
     const rebalance = startEAB(false, targetBasket, 0.1);
     const spotPrices = [0, 1, 2].map(() => ({ low: bn("1e18"), high: bn("1e18") }));
@@ -1658,19 +1658,21 @@ describe("Final-stage ejection headroom", () => {
     const assets = [bn("0.05e18"), bn("0.475e18"), bn("0.475e18")];
     const [args, metrics] = open(rebalance, assets);
 
+    // clearing all of E at the start price needs ~1.2% more capacity: the floors rise by 0.1% only
     assert.equal(metrics.round, AuctionRound.EJECT);
     assert.equal(metrics.ejectionShortfall, 0);
-    assert.equal(args.newLimits.low, bn("1e18"));
+    assert.equal(args.newLimits.low, bn("1.001e18"));
     assert.equal(args.newLimits.high, rebalance.limits.high);
 
-    // filled at spot, A first: E clears and A/B stay at target
-    assert.deepEqual(simulateBids(args, supply1, assets, [0], [1, 2], undefined, spotPrices), [
-      0n,
-      bn("0.5e18"),
-      bn("0.5e18"),
-    ]);
+    // reopening without fills does not compound the raise
+    const [reopened] = open(narrowTo(rebalance, args), assets);
+    assert.deepEqual(reopened.newLimits, args.newLimits);
 
-    // filled at the start price, A first: headroom is committed once it is small, and E clears without skewing A/B
+    // filled at spot, A first: E clears and A ends at most 0.1% over target
+    const spotFilled = simulateBids(args, supply1, assets, [0], [1, 2], undefined, spotPrices);
+    assert.deepEqual(spotFilled, [0n, bn("0.5005e18"), bn("0.4995e18")]);
+
+    // filled at the start price, A first: E clears over a few rounds without skewing A/B by more than the cap
     let state = rebalance;
     let bals = assets;
     let rounds = 0;
@@ -1684,8 +1686,12 @@ describe("Final-stage ejection headroom", () => {
       assert(++rounds <= 3, "ejection did not converge");
     }
 
-    const skew = bals[1] > bals[2] ? bals[1] - bals[2] : bals[2] - bals[1];
-    assert(skew * 1000n <= bals[2], `A ${bals[1]} B ${bals[2]}`);
+    // each kept token within 0.1% of its 50% target
+    const half = (bals[1] + bals[2]) / 2n;
+    for (const bal of [bals[1], bals[2]]) {
+      const skew = bal > half ? bal - half : half - bal;
+      assert(skew * 1000n <= half, `A ${bals[1]} B ${bals[2]}`);
+    }
   });
 
   it("PriceControl.NONE: sizes headroom to the declared price error, not the initial price range", () => {
@@ -1980,6 +1986,252 @@ describe("Final-stage ejection headroom", () => {
     // E opens at 4x B: 0.05 E needs 0.2 B of capacity
     assert(args.newLimits.low > bn("1.149e18") && args.newLimits.low < bn("1.151e18"), `${args.newLimits.low}`);
     assert.deepEqual(getUnsellableAtAuctionStart(args, supply1, assets, [0], [1]), [0n]);
+  });
+
+  it("ejectionShortfall: counts kept tokens at target as later buyers", () => {
+    // NATIVE, PriceControl.NONE: E opens at 4x spot; T0's deficit is small, T1/T2 sit at target
+    const tokens = ["T0", "T1", "T2", "E"];
+    const targetBasket = [bn("0.01e18"), bn("0.55e18"), bn("0.44e18"), 0n];
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply1,
+      tokens,
+      [0n, 0n, 0n, bn("1e18")],
+      [18n, 18n, 18n, 18n],
+      targetBasket,
+      [1, 1, 1, 1],
+      [0.5, 0.5, 0.5, 0.5],
+      tokens.map(() => 1e12),
+      true, // weightControl: NATIVE
+      false,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.NONE,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    const [, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply1,
+      supply1,
+      [0n, 0n, 0n, bn("1e18")],
+      targetBasket,
+      [bn("0.004e18"), bn("0.55e18"), bn("0.44e18"), bn("0.006e18")],
+      [18n, 18n, 18n, 18n],
+      [1, 1, 1, 1],
+      [0, 0, 0, 0],
+      0.9,
+    );
+
+    // T0 alone cannot absorb E at 4x, but T1/T2 can once share value has grown
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.equal(metrics.ejectionShortfall, 0);
+  });
+
+  it("deferWeights: getTargetBasket keeps a legitimate spot weight of 1", () => {
+    // 1e9 shares holding indivisible tokens: a 25% target rounds to the same spot weight as a removal placeholder
+    const supply = bn("1e27");
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply,
+      ["X", "Y"],
+      [4n, 0n],
+      [0n, 0n],
+      [bn("0.25e18"), bn("0.75e18")],
+      [1, 1],
+      [0.1, 0.1],
+      [1e12, 1e12],
+      true,
+      true,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    assert.equal(startArgs.tokens[0].weight.spot, 1n);
+
+    const targetBasket = getTargetBasket(
+      startArgs.tokens.map((t) => t.weight),
+      [1, 1],
+      [0n, 0n],
+      false,
+    );
+    assert.deepEqual(targetBasket, [bn("0.25e18"), bn("0.75e18")]);
+
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [4n, 0n],
+      targetBasket,
+      [1n, 3n],
+      [0n, 0n],
+      [1, 1],
+      [0.1, 0.1],
+      0.9,
+    );
+
+    assert.notEqual(metrics.round, AuctionRound.EJECT);
+    assert(args.newWeights[0].spot > 0n);
+  });
+
+  it("several indivisible kept tokens: raises floors to the next whole unit", () => {
+    const supply = bn("100e18");
+    const decimals = [18n, 0n, 0n];
+    const targetBasket = [0n, bn("0.5e18"), bn("0.5e18")];
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply,
+      tokensEAB,
+      [bn("100e18"), 0n, 0n],
+      decimals,
+      targetBasket,
+      [1, 1, 1],
+      [0.1, 0.1, 0.1],
+      tokensEAB.map(() => 1e12),
+      true, // weightControl: NATIVE
+      false,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    // A and B targets are 48.99 units each, which floor to their balances of 48
+    const assets = [bn("1.98e18"), 48n, 48n];
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [bn("100e18"), 0n, 0n],
+      targetBasket,
+      assets,
+      decimals,
+      [1, 1, 1],
+      [0.1, 0.1, 0.1],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.equal(metrics.ejectionShortfall, 0);
+
+    // one unit of capacity each: E clears at spot, and mostly at the start price
+    const spotPrices = [
+      { low: bn("1e18"), high: bn("1e18") },
+      { low: bn("1e36"), high: bn("1e36") },
+      { low: bn("1e36"), high: bn("1e36") },
+    ];
+    assert.deepEqual(getUnsellableAtAuctionStart(args, supply, assets, [0], [1, 2], undefined, spotPrices), [0n]);
+    assert(getUnsellableAtAuctionStart(args, supply, assets, [0], [1, 2])[0] < bn("0.5e18"));
+  });
+
+  it("indivisible buy tokens: the ejection clears in either buyer order", () => {
+    // TRACKING, ATOMIC_SWAP: E1 ($2) and E2 ($1) into A ($1) and B ($4), all indivisible
+    const supply = bn("100e18");
+    const tokens = ["E1", "E2", "A", "B"];
+    const decimals = [0n, 0n, 0n, 0n];
+    const prices = [2, 1, 1, 4];
+    const targetBasket = [0n, 0n, bn("0.955e18"), bn("0.045e18")];
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply,
+      tokens,
+      [50n, 0n, 0n, 0n],
+      decimals,
+      targetBasket,
+      prices,
+      [0.02, 0.02, 0.02, 0.02],
+      tokens.map(() => 1e12),
+      false,
+      false,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.ATOMIC_SWAP,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+    const assets = [2n, 1n, 95n, 0n];
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [50n, 0n, 0n, 0n],
+      targetBasket,
+      assets,
+      decimals,
+      prices,
+      [0, 0, 0, 0],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.equal(metrics.ejectionShortfall, 0);
+    assert.deepEqual(getUnsellableAtAuctionStart(args, supply, assets, [0, 1], [2, 3]), [0n, 0n]);
+    assert.deepEqual(getUnsellableAtAuctionStart(args, supply, assets, [0, 1], [3, 2]), [0n, 0n]);
+  });
+
+  it("ejectionShortfall: counts a unit that no single bid can afford", () => {
+    // E is indivisible; one E costs 1 B, but B can buy at most 0.5 per auction
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply1,
+      ["E", "B"],
+      [10n, 0n],
+      [0n, 1n],
+      [0n, bn("1e18")],
+      [1, 1],
+      [0.1, 0.1],
+      [1e12, 1e12],
+      false,
+      false,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens.map((t, i) => ({ ...t, maxAuctionSize: [bn("1e36"), 5n][i] })),
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    const [, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply1,
+      supply1,
+      [10n, 0n],
+      [0n, bn("1e18")],
+      [1n, 90n],
+      [0n, 1n],
+      [1, 1],
+      [0, 0],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.equal(metrics.ejectionShortfall, 1);
   });
 
   it("indivisible buy token: on-chain rounding does not strand the ejection", () => {

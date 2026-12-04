@@ -32,7 +32,7 @@ Rebalancing is a two-phase process:
 
 Each call to `getOpenAuction()` produces one of three round types:
 
-- **EJECT** -- Sells tokens that are being dropped from the basket entirely (weight target is zero). Runs first if applicable, and continues past `finalStageAt` until the ejection completes. Kept-token surpluses are held aside so ejected tokens fill the deficits first. In the final stage, buy capacity is raised just enough for the remaining ejected balance to clear in full at the auction start price; with several kept tokens, only once that raise is small (at most 0.1%), so no kept token can be overfilled past what FINAL can correct.
+- **EJECT** -- Sells tokens that are being dropped from the basket entirely (weight target is zero). Runs first if applicable, and continues past `finalStageAt` until the ejection completes. Kept-token surpluses are held aside so ejected tokens fill the deficits first. In the final stage, buy capacity is raised just enough for the remaining ejected balance to clear in full at the auction start price; with several kept tokens, by at most 0.1% per kept token per round, so no kept token can be overfilled past what FINAL can correct.
 - **PROGRESS** -- The main phase. Moves the portfolio toward the target in controlled steps, with each step bounded by `maxAuctionSize` and a progression target.
 - **FINAL** -- Once progression crosses the `finalStageAt` threshold and no ejection remains, tightens bounds to zero spread and finishes the rebalance.
 

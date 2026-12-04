@@ -1,5 +1,7 @@
 import { Decimal } from "./utils";
 
+import type { Decimal as DecimalType } from "decimal.js-light";
+
 import { bn, D9d, D18d } from "./numbers";
 import { AuctionMetrics, FolioVersion, OpenAuctionArgs, WeightRange } from "./types";
 
@@ -10,6 +12,9 @@ import { Rebalance as Rebalance_6_0_0 } from "./6.0.0/types";
 import { getOpenAuction as getOpenAuction_4_0_0 } from "./4.0.0/open-auction";
 import { getOpenAuction as getOpenAuction_5_0_0 } from "./5.0.0/open-auction";
 import { getOpenAuction as getOpenAuction_6_0_0 } from "./6.0.0/open-auction";
+
+// {1} Largest share of basket value a spot weight of 1 can hold and still be read as a removal placeholder
+const REMOVAL_PLACEHOLDER_MAX_PORTION = new Decimal("1e-9");
 
 /**
  * Generator for the `_targetBasket` parameter
@@ -48,19 +53,23 @@ export const getTargetBasket = (
     const price = new Decimal(_prices[i]);
     const decimalScale = new Decimal(`1e${_decimals[i]}`);
 
-    // spot weight of 1 is the 5.0.0 deferWeights placeholder for a removal, see getStartRebalance()
-    if (initialWeight.spot == 1n) {
-      return new Decimal(0);
-    }
-
     // {USD/wholeBU} = D27{tok/BU} * {BU/wholeBU} / {tok/wholeTok} / D27 * {USD/wholeTok}
     return new Decimal(initialWeight.spot.toString()).div(decimalScale).mul(price).div(D9d);
   });
 
   const totalValue = vals.reduce((a, b) => a.add(b));
 
+  // spot weight of 1 is also the 5.0.0 deferWeights placeholder for a removal, see getStartRebalance()
+  // the two are indistinguishable on-chain: treat it as a removal only when it would hold a negligible value
+  const isRemoval = vals.map(
+    (val: DecimalType, i: number) =>
+      _initialWeights[i].spot == 1n && val.div(totalValue).lt(REMOVAL_PLACEHOLDER_MAX_PORTION),
+  );
+
+  const keptValue = vals.reduce((a, b, i) => (isRemoval[i] ? a : a.add(b)), new Decimal(0));
+
   // D18{1} = {USD/wholeBU} / {USD/wholeBU} * D18
-  return vals.map((val) => bn(val.div(totalValue).mul(D18d)));
+  return vals.map((val: DecimalType, i: number) => (isRemoval[i] ? 0n : bn(val.div(keptValue).mul(D18d))));
 };
 
 /**

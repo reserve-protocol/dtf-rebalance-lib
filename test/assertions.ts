@@ -64,7 +64,7 @@ const minOf = (...xs: bigint[]): bigint => xs.reduce((a, b) => (a < b ? a : b));
  * Mirrors RebalancingLib.getBid() in a single auction, with every bid at the pair price prices[i].high / prices[j].low
  * (by default the auction start price, the best price for the Folio)
  *
- * Sells each token in `sellIndices`, in order, into the tokens in `buyIndices`, in order, until buy capacity runs out.
+ * Sells each token in `sellIndices`, in order, into the tokens in `buyIndices`, in order, until no further bid fits.
  * Indices refer to `args.tokens`; `assets` and `maxAuctionSizes` must be aligned with it.
  *
  * @returns {tok} Every token balance after all possible bids
@@ -86,35 +86,41 @@ export const simulateBids = (
     maxAuctionSizes ? (maxAuctionSizes[i] > traded[i] ? maxAuctionSizes[i] - traded[i] : 0n) : undefined;
   const capped = (amount: bigint, cap: bigint | undefined): bigint => (cap === undefined ? amount : minOf(amount, cap));
 
-  for (const i of sellIndices) {
-    for (const j of buyIndices) {
-      // {buyTok} MAX_TOKEN_BUY_AMOUNT applies per bid
-      const buyLimitBal = (((args.newLimits.low * args.newWeights[j].low) / D18) * supply) / D27;
-      const buyAvailable = minOf(
-        capped(buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n, remaining(j)),
-        MAX_TOKEN_BUY_AMOUNT,
-      );
+  // MAX_TOKEN_BUY_AMOUNT limits each bid, so a pair can take several bids
+  for (let progress = true; progress; ) {
+    progress = false;
 
-      // {sellTok}
-      const sellLimitBal = ceilDiv(ceilDiv(args.newLimits.high * args.newWeights[i].high, D18) * supply, D27);
-      const sellAvailable = capped(bals[i] > sellLimitBal ? bals[i] - sellLimitBal : 0n, remaining(i));
+    for (const i of sellIndices) {
+      for (const j of buyIndices) {
+        // {buyTok} MAX_TOKEN_BUY_AMOUNT applies per bid
+        const buyLimitBal = (((args.newLimits.low * args.newWeights[j].low) / D18) * supply) / D27;
+        const buyAvailable = minOf(
+          capped(buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n, remaining(j)),
+          MAX_TOKEN_BUY_AMOUNT,
+        );
 
-      // D27{buyTok/sellTok}
-      const price = ceilDiv(prices[i].high * D27, prices[j].low);
+        // {sellTok}
+        const sellLimitBal = ceilDiv(ceilDiv(args.newLimits.high * args.newWeights[i].high, D18) * supply, D27);
+        const sellAvailable = capped(bals[i] > sellLimitBal ? bals[i] - sellLimitBal : 0n, remaining(i));
 
-      // {sellTok}
-      const sellAmount = minOf(sellAvailable, (buyAvailable * D27) / price);
-      if (sellAmount == 0n) {
-        continue;
+        // D27{buyTok/sellTok}
+        const price = ceilDiv(prices[i].high * D27, prices[j].low);
+
+        // {sellTok}
+        const sellAmount = minOf(sellAvailable, (buyAvailable * D27) / price);
+        if (sellAmount == 0n) {
+          continue;
+        }
+
+        // {buyTok}
+        const bidAmount = ceilDiv(sellAmount * price, D27);
+
+        bals[i] -= sellAmount;
+        bals[j] += bidAmount;
+        traded[i] += sellAmount;
+        traded[j] += bidAmount;
+        progress = true;
       }
-
-      // {buyTok}
-      const bidAmount = ceilDiv(sellAmount * price, D27);
-
-      bals[i] -= sellAmount;
-      bals[j] += bidAmount;
-      traded[i] += sellAmount;
-      traded[j] += bidAmount;
     }
   }
 

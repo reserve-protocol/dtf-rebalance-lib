@@ -318,6 +318,9 @@ export const getOpenAuction = (
     high: new Decimal(newLimits.high.toString()).div(D18d),
   };
 
+  // D27{tok/BU} weights.low before they are fit to the on-chain ranges
+  const nominalWeightLows: bigint[] = [];
+
   // D27{tok/BU}
   const newWeights = rebalance.weights.map((weightRange, i) => {
     // {wholeTok/wholeBU} = {USD/wholeShare} * {1} / {wholeBU/wholeShare} / {USD/wholeTok}
@@ -344,6 +347,8 @@ export const getOpenAuction = (
                 .mul(decimalScale[i]),
             ),
     };
+
+    nominalWeightLows.push(newWeightsD27.low);
 
     // enforce relative ordering
     if (newWeightsD27.low > newWeightsD27.spot) {
@@ -439,7 +444,7 @@ export const getOpenAuction = (
   let ejectionShortfall = ZERO;
 
   if (round == AuctionRound.EJECT && delta.eq(ZERO)) {
-    const unsellable = applyEjectionHeadroom(
+    const { shortfall, clearsThisAuction } = applyEjectionHeadroom(
       {
         inRebalance: rebalance.inRebalance,
         ejected: rebalance.inRebalance.map((_, i: number) => ejectionIndices.includes(i)),
@@ -449,6 +454,7 @@ export const getOpenAuction = (
         priceError,
         decimalScale,
         auctionPrices: newPrices,
+        nominalWeightLows,
         rebalanceLimits: rebalance.limits,
         weightBounds: rebalance.weights,
       },
@@ -457,17 +463,20 @@ export const getOpenAuction = (
     );
 
     // {USD} = {tok} / {tok/wholeTok} * {USD/wholeTok}
-    ejectionShortfall = unsellable
+    ejectionShortfall = shortfall
       .map((bal: bigint, i: number) => new Decimal(bal.toString()).div(decimalScale[i]).mul(prices[i]))
       .reduce((a, b) => a.add(b), ZERO);
 
     if (ejectionShortfall.gt(ZERO)) {
       console.log(
-        `      ⚠️  $${ejectionShortfall.toFixed(2)} of ejected tokens may not clear: on-chain ranges too narrow`,
+        `      ⚠️  $${ejectionShortfall.toFixed(2)} of ejected tokens may not clear within the on-chain ranges and size caps`,
       );
     }
 
     if (debug) {
+      if (!clearsThisAuction) {
+        console.log("ejected tokens may need more than one auction to clear");
+      }
       console.log("newLimits (with ejection headroom)", newLimits);
       console.log("newWeights (with ejection headroom)", newWeights);
     }

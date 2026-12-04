@@ -101,7 +101,7 @@ The algorithm progresses through three types of auction rounds:
 ### 1. Eject Round (`EJECT`)
 
 - **Purpose**: Remove tokens with zero target weight from the portfolio
-- **Trigger**: When `portionBeingEjected > 0` (tokens with `weight.spot == 0` still hold value; with `deferWeights`, a removal starts at the placeholder `weight.spot == 1`). Takes precedence over PROGRESS and FINAL, including after `finalStageAt` is reached
+- **Trigger**: When `portionBeingEjected > 0` (tokens with `weight.spot == 0` still hold value; with `deferWeights`, a removal starts at the placeholder `weight.spot == 1`, which `getTargetBasket()` reads as a removal when it would hold a negligible value). Takes precedence over PROGRESS and FINAL, including after `finalStageAt` is reached
 - **Special Handling**:
   - `limits.high` and kept-token `weights.high` stay at the rebalance's current values, holding kept-token surpluses aside so ejected tokens fill the deficits first
   - Ejected tokens get zero weights, so they can be sold in full
@@ -110,8 +110,8 @@ The algorithm progresses through three types of auction rounds:
   1. `weights.low` of kept tokens already in deficit, by a common factor, each within its on-chain weight range (native rebalances)
   2. `limits.low`, within the rebalance's limit range (tracking rebalances)
   - Capacity is sized for what one auction can sell: a remainder left by `maxAuctionSize` clears in a later EJECT round, which sizes its own headroom
-  - Raised floors are permanent. With several kept tokens, bidders choose which one to deliver, and a token filled past its target could not be sold back down in FINAL. So a raise above 0.1% is not committed yet: the round sizes at spot, fills shrink the ejected remainder, and a later round adds the (now small) headroom. With a single kept token, the full headroom is committed at once
-- **Shortfall**: if the on-chain ranges are already too narrow, `metrics.ejectionShortfall` reports the USD value of ejected tokens that may not clear at sizing prices
+  - Raised floors are permanent. With several kept tokens, bidders choose which one to deliver, and a token filled past its target could not be sold back down in FINAL. So no kept token's buy floor rises more than 0.1% above its nominal value for the round (or to its next whole unit, for indivisible tokens). Anything that needs more clears in later EJECT rounds, as fills shrink the ejected remainder. With a single kept token, the full headroom is committed at once
+- **Shortfall**: if the on-chain ranges or size caps are too narrow, `metrics.ejectionShortfall` reports the USD value of ejected tokens that may not clear at sizing prices, over any number of auctions
 - **Liveness**: kept-token surpluses stay held aside for as long as the ejection lasts. If an ejected token finds no bidders, the rest of the rebalance waits for it
 - **Target**: The progression target; once the ejection completes, the next round is PROGRESS or FINAL
 
@@ -263,9 +263,9 @@ This example shows how limits change while weights stay constant throughout.
 - Low limit of 0.9 constrained the first auction
 - Progression: 95% (reached finalStageAt threshold)
 - Round: EJECT (USDC still holds value), with delta = 0
-- New Limits: {low: 1e18, spot: 1e18, high: 1.11e18}
+- New Limits: {low: 1.001e18, spot: 1.001e18, high: 1.11e18}
   - `high` stays put, so DAI/USDT surpluses are not sold yet
-  - Clearing all the USDC at the start price would need ~1.2% more buy capacity, shared by DAI and USDT. That is above 0.1%, so it is not committed yet
+  - Clearing all the USDC at the start price would need ~1.2% more buy capacity, shared by DAI and USDT, so `low` rises by the 0.1% cap only
 - Action: Sell USDC; a fill above spot leaves a small remainder, and the next EJECT round raises `low` just enough for it to clear at the start price
 - Result: [0 USDC, ~0.5 DAI, ~0.5 USDT] by value; a FINAL round follows only if DAI/USDT still deviate from target
 
@@ -304,8 +304,8 @@ This example shows how weights change while limits stay constant.
 - Round: EJECT (USDC still holds value), with delta = 0
 - New Weights:
   - USDC: {low: 0, spot: 0, high: 0}
-  - DAI: {low: 5e26, spot: 5e26, high: 5.55e26}, high held
-  - USDT: {low: 5e14, spot: 5e14, high: 5.55e14}, high held
+  - DAI: {low: 5.005e26, spot: 5.005e26, high: 5.55e26}: `low` up by the 0.1% cap, high held
+  - USDT: {low: 5.005e14, spot: 5.005e14, high: 5.55e14}
 - Action: Sell USDC; if a fill above spot leaves a remainder, the next EJECT round raises DAI/USDT `low` just enough for it to clear (limits cannot move)
 - Result: [0 USDC, ~0.5 DAI, ~0.5 USDT] by value; a FINAL round follows only if DAI/USDT still deviate from target
 
