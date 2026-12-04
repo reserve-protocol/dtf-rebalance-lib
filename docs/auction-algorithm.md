@@ -121,6 +121,7 @@ The algorithm progresses through three types of auction rounds:
 - **Trigger**: When approaching or exceeding `finalStageAt` threshold
 - **Target**: 100% completion (rebalanceTarget = 1)
 - **Delta**: 0 (no spread between low/high bounds)
+- **Ejection headroom**: If tokens being sold to zero still hold value, the buy side (`limits.low` for tracking, kept-token `weights.low` when limits cannot move) is raised so the full ejected balance can clear even at the auction start price. Without it, a fill above spot exhausts buy capacity and leaves the ejected token stranded in the basket; `openAuction()` narrows the rebalance permanently, so later rounds could not widen capacity again.
 
 ## Algorithm Flow
 

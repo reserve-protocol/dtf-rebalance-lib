@@ -1,6 +1,7 @@
 import { Decimal } from "../utils";
 import type { Decimal as DecimalType } from "decimal.js-light";
 
+import { applyEjectionBuyHeadroom } from "../ejection-headroom";
 import { bn, D9d, D18d, D27d, ONE, ZERO, D18n, D27n, EPSILON } from "../numbers";
 import { AuctionMetrics, AuctionRound, OpenAuctionArgs, PriceControl, PriceRange, WeightRange } from "../types";
 import { Rebalance, TokenRebalanceParams } from "./types";
@@ -432,6 +433,31 @@ export const getOpenAuction = (
 
   if (debug) {
     console.log("newPrices", newPrices);
+  }
+
+  // ================================================================
+
+  // FINAL round: leave room for ejected tokens to clear above spot
+
+  if (round == AuctionRound.FINAL) {
+    const ejectionHeadroom = applyEjectionBuyHeadroom(
+      rebalance.tokens.map((params: TokenRebalanceParams) => params.inRebalance),
+      folio,
+      prices,
+      decimalScale,
+      shareValue,
+      newPrices,
+      rebalance.limits,
+      newLimits,
+      rebalance.tokens.map((params: TokenRebalanceParams) => params.weight),
+      newWeights,
+    );
+
+    if (debug && ejectionHeadroom.gt(ZERO)) {
+      console.log("ejectionHeadroom", ejectionHeadroom.toString());
+      console.log("newLimits", newLimits);
+      console.log("newWeights", newWeights);
+    }
   }
 
   // ================================================================

@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 
 import { bn } from "../../src/numbers";
 
-import { FolioVersion, PriceControl, PriceRange, RebalanceLimits, WeightRange } from "../../src/types";
+import { AuctionRound, FolioVersion, PriceControl, PriceRange, RebalanceLimits, WeightRange } from "../../src/types";
 import { Rebalance, StartRebalanceArgsPartial as StartRebalanceArgsPartial_5_0_0 } from "../../src/5.0.0/types";
 
 import { getBasketDistribution } from "../../src/utils";
@@ -17,6 +17,8 @@ import {
   assertRangesEqual,
   assertRebalanceLimitsEqual,
   assertOpenAuctionArgsEqual,
+  assertValidOpenAuctionRanges,
+  getUnsellableAtAuctionStart,
 } from "../assertions";
 
 describe("NATIVE DTFs", () => {
@@ -1353,5 +1355,158 @@ describe("Price Edge Cases in getOpenAuction", () => {
     // The ejection should not push us all the way to 100% completion
     // Since ejectionTarget = progression + portionEjected * 1.1, and we designed it to be < 1
     assert(metrics.target < 0.999, "Ejection target should be less than 99.9%");
+  });
+});
+
+describe("FINAL round buy headroom for ejections", () => {
+  // Base BGCI (0x23418de10d422ad71c9d5713a2b8991a9c586443), rebalance nonce 17, state just before auction 91 opened:
+  // a TRACKING rebalance selling everything into USDC. Auction 91 sized USDC capacity to the spot value of the
+  // remaining bsdETH; the fill cleared ~2.5% above spot, so 0.1 bsdETH could not be sold and stayed in the basket.
+  const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+  const BSDETH = "0xCb327b99fF831bF8223cCEd12B1338FF3aA322Ff";
+  const SOL = "0x311935Cd80B76769bF2ecC9D8Ab7635b2139cf82";
+
+  const supply = 114183335010034441643513n;
+  const initialAssets = [0n, 31071443694892458009n, 256506311662n];
+  const assets = [141899518539n, 4201571083830114726n, 2n];
+  const decimals = [6n, 18n, 9n];
+  const targetBasket = [bn("1e18"), 0n, 0n];
+  const prices = [1.00057387025, 1722.7030706964779, 66.5280613850666];
+  const priceError = [0.1, 0.02, 0.1];
+
+  const usdcWeight = 1419265238350584n;
+  const rebalance: Rebalance = {
+    nonce: 17n,
+    priceControl: PriceControl.PARTIAL,
+    tokens: [
+      {
+        token: USDC,
+        weight: { low: usdcWeight, spot: usdcWeight, high: usdcWeight },
+        price: { low: 249987310010416650000000000000n, high: 3999796960166666400000000000001n },
+        maxAuctionSize: 1000050762535n,
+        inRebalance: true,
+      },
+      {
+        token: BSDETH,
+        weight: { low: 0n, spot: 0n, high: 0n },
+        price: { low: 1348295058183706350000n, high: 2396968992326589066668n },
+        maxAuctionSize: 556258064915203346563n,
+        inRebalance: true,
+      },
+      {
+        token: SOL,
+        weight: { low: 0n, spot: 0n, high: 0n },
+        price: { low: 17656486630332307500000000000n, high: 282503786085316920000000000001n },
+        maxAuctionSize: 14159102274091n,
+        inRebalance: true,
+      },
+    ],
+    limits: { low: 874585927602613883n, spot: 920616765897488298n, high: bn("4e18") },
+    timestamps: { startedAt: 1796326354n, restrictedUntil: 1796585554n, availableUntil: 1796585554n },
+  };
+
+  it("BGCI auction 91: USDC capacity covers the remaining bsdETH and SOL at the auction start price", () => {
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      initialAssets,
+      targetBasket,
+      assets,
+      decimals,
+      prices,
+      priceError,
+      0.95,
+    );
+
+    assert.equal(metrics.round, AuctionRound.FINAL);
+    assertValidOpenAuctionRanges(
+      args,
+      rebalance.limits,
+      rebalance.tokens.map((t) => t.weight),
+    );
+
+    // prices match on-chain auction 91
+    assert.deepEqual(args.newPrices, [
+      { low: 900516483225000000000000000000n, high: 1111748744722222222222222222222n },
+      { low: 1688249009282548342000n, high: 1757860276220895816327n },
+      { low: 59875255246559940000000000000n, high: 73920068205629555555555555556n },
+    ]);
+
+    // the limits auction 91 opened with could not absorb a start-price fill
+    const onchainLimit = 920256105209001720n;
+    const onchainArgs = { ...args, newLimits: { low: onchainLimit, spot: onchainLimit, high: onchainLimit } };
+    const [stranded] = getUnsellableAtAuctionStart(onchainArgs, supply, assets, [1], [0]);
+    assert(stranded > bn("1e17"), "expected the on-chain auction 91 limits to strand bsdETH");
+
+    // tracking weights cannot move, so the limits carry the headroom
+    assert(args.newLimits.low > onchainLimit);
+    assert.deepEqual(args.newWeights, [
+      { low: usdcWeight, spot: usdcWeight, high: usdcWeight },
+      { low: 0n, spot: 0n, high: 0n },
+      { low: 0n, spot: 0n, high: 0n },
+    ]);
+    assert.deepEqual(getUnsellableAtAuctionStart(args, supply, assets, [1, 2], [0]), [0n, 0n]);
+  });
+
+  it("NATIVE: raises the weights of kept tokens when the limits cannot move", () => {
+    const tokens = ["USDC", "DAI", "USDT"];
+    const nativeDecimals = [6n, 18n, 6n];
+    const nativeSupply = bn("1e18");
+    const nativeTargetBasket = [0n, bn("0.5e18"), bn("0.5e18")];
+
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      nativeSupply,
+      tokens,
+      [bn("1e6"), 0n, 0n],
+      nativeDecimals,
+      nativeTargetBasket,
+      [1, 1, 1],
+      [0.1, 0.1, 0.1],
+      tokens.map(() => 1e12),
+      true, // weightControl: NATIVE
+      false, // deferWeights
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    const nativeRebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    // 5% USDC left to eject, past finalStageAt
+    const nativeAssets = [bn("0.05e6"), bn("0.475e18"), bn("0.475e6")];
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      nativeRebalance,
+      nativeSupply,
+      nativeSupply,
+      [bn("1e6"), 0n, 0n],
+      nativeTargetBasket,
+      nativeAssets,
+      nativeDecimals,
+      [1, 1, 1],
+      [0.05, 0.05, 0.05],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.FINAL);
+    assertValidOpenAuctionRanges(
+      args,
+      nativeRebalance.limits,
+      nativeRebalance.tokens.map((t) => t.weight),
+    );
+
+    // NATIVE limits cannot rise above 1e18, so the weights carry the headroom
+    assert.deepEqual(args.newLimits, { low: bn("1e18"), spot: bn("1e18"), high: bn("1e18") });
+    assert.deepEqual(args.newWeights[0], { low: 0n, spot: 0n, high: 0n });
+    assert(args.newWeights[1].low > bn("5e26"));
+    assert(args.newWeights[2].low > bn("5e14"));
+    assert.deepEqual(getUnsellableAtAuctionStart(args, nativeSupply, nativeAssets, [0], [1, 2]), [0n]);
   });
 });

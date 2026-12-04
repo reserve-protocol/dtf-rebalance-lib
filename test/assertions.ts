@@ -52,3 +52,60 @@ export const assertOpenAuctionArgsEqual = (a: OpenAuctionArgs, b: OpenAuctionArg
   assertRebalanceLimitsEqual(a.newLimits, b.newLimits, precision);
   assert.equal(a.auctionLength, b.auctionLength);
 };
+
+const D18 = 10n ** 18n;
+const D27 = 10n ** 27n;
+
+const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
+
+/**
+ * Mirrors RebalancingLib.getBid() with every bid clearing at the auction start price, the best price for the Folio
+ *
+ * Sells each token in `sellIndices` into the tokens in `buyIndices` until buy capacity runs out. Ignores maxAuctionSize.
+ *
+ * @returns {tok} The balance of each token in `sellIndices` that cannot be sold
+ */
+export const getUnsellableAtAuctionStart = (
+  args: OpenAuctionArgs,
+  supply: bigint,
+  assets: bigint[],
+  sellIndices: number[],
+  buyIndices: number[],
+): bigint[] => {
+  const bals = [...assets];
+
+  return sellIndices.map((i: number) => {
+    for (const j of buyIndices) {
+      // {buyTok}
+      const buyLimitBal = (((args.newLimits.low * args.newWeights[j].low) / D18) * supply) / D27;
+      const buyAvailable = buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n;
+
+      // D27{buyTok/sellTok}
+      const startPrice = ceilDiv(args.newPrices[i].high * D27, args.newPrices[j].low);
+
+      // {sellTok}
+      const sellAmount = [bals[i], (buyAvailable * D27) / startPrice].reduce((a, b) => (a < b ? a : b));
+
+      bals[i] -= sellAmount;
+      bals[j] += ceilDiv(sellAmount * startPrice, D27);
+    }
+
+    return bals[i];
+  });
+};
+
+export const assertValidOpenAuctionRanges = (
+  args: OpenAuctionArgs,
+  rebalanceLimits: RebalanceLimits,
+  weightBounds: WeightRange[],
+) => {
+  const { low, spot, high } = args.newLimits;
+  assert(rebalanceLimits.low <= low && low <= spot && spot <= high && high <= rebalanceLimits.high, "invalid limits");
+
+  args.newWeights.forEach((w: WeightRange, i: number) => {
+    assert(
+      weightBounds[i].low <= w.low && w.low <= w.spot && w.spot <= w.high && w.high <= weightBounds[i].high,
+      `invalid weights for token ${i}`,
+    );
+  });
+};

@@ -34,7 +34,7 @@ Each call to `getOpenAuction()` produces one of three round types:
 
 - **EJECT** -- Removes tokens that are being dropped from the basket entirely (weight target is zero). Runs first if applicable.
 - **PROGRESS** -- The main phase. Moves the portfolio toward the target in controlled steps, with each step bounded by `maxAuctionSize` and a progression target.
-- **FINAL** -- Once progression crosses the `finalStageAt` threshold, tightens bounds to zero spread and finishes the rebalance.
+- **FINAL** -- Once progression crosses the `finalStageAt` threshold, tightens bounds to zero spread and finishes the rebalance. If ejected tokens remain, the buy side keeps enough headroom for them to clear in full at the auction start price.
 
 ## Tracking vs Native
 

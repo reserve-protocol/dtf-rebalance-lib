@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 
 import { bn } from "../../src/numbers";
 
-import { PriceControl, PriceRange, RebalanceLimits, WeightRange } from "../../src/types";
+import { AuctionRound, PriceControl, PriceRange, RebalanceLimits, WeightRange } from "../../src/types";
 import { Rebalance } from "../../src/4.0.0/types";
 
 import { getBasketDistribution } from "../../src/utils";
@@ -17,6 +17,8 @@ import {
   assertRangesEqual,
   assertRebalanceLimitsEqual,
   assertOpenAuctionArgsEqual,
+  assertValidOpenAuctionRanges,
+  getUnsellableAtAuctionStart,
 } from "../assertions";
 
 describe("NATIVE DTFs", () => {
@@ -1277,5 +1279,53 @@ describe("Price Edge Cases in getOpenAuction", () => {
     // The ejection should not push us all the way to 100% completion
     // Since ejectionTarget = progression + portionEjected * 1.1, and we designed it to be < 1
     assert(metrics.target < 0.999, "Ejection target should be less than 99.9%");
+  });
+});
+
+describe("FINAL round buy headroom for ejections", () => {
+  it("TRACKING: USDC capacity covers the remaining ejected tokens at the auction start price", () => {
+    // same state as the 5.0.0 BGCI auction 91 regression, in the 4.0.0 shape
+    const usdcWeight = 1419265238350584n;
+    const supply = 114183335010034441643513n;
+    const assets = [141899518539n, 4201571083830114726n, 2n];
+
+    const rebalance: Rebalance = {
+      nonce: 17n,
+      tokens: ["USDC", "bsdETH", "SOL"],
+      weights: [
+        { low: usdcWeight, spot: usdcWeight, high: usdcWeight },
+        { low: 0n, spot: 0n, high: 0n },
+        { low: 0n, spot: 0n, high: 0n },
+      ],
+      initialPrices: [
+        { low: 249987310010416650000000000000n, high: 3999796960166666400000000000001n },
+        { low: 1348295058183706350000n, high: 2396968992326589066668n },
+        { low: 17656486630332307500000000000n, high: 282503786085316920000000000001n },
+      ],
+      inRebalance: [true, true, true],
+      limits: { low: 874585927602613883n, spot: 920616765897488298n, high: bn("4e18") },
+      startedAt: 0n,
+      restrictedUntil: 0n,
+      availableUntil: 0n,
+      priceControl: PriceControl.PARTIAL,
+    };
+
+    const [args, metrics] = getOpenAuction(
+      rebalance,
+      supply,
+      supply,
+      [0n, 31071443694892458009n, 256506311662n],
+      [bn("1e18"), 0n, 0n],
+      assets,
+      [6n, 18n, 9n],
+      [1.00057387025, 1722.7030706964779, 66.5280613850666],
+      [0.1, 0.02, 0.1],
+      0.95,
+    );
+
+    assert.equal(metrics.round, AuctionRound.FINAL);
+    assertValidOpenAuctionRanges(args, rebalance.limits, rebalance.weights);
+    assert(args.newLimits.low > 920256105209001720n);
+    assert.deepEqual(getUnsellableAtAuctionStart(args, supply, assets, [1, 2], [0]), [0n, 0n]);
   });
 });
