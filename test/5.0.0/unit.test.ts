@@ -2280,4 +2280,224 @@ describe("Final-stage ejection headroom", () => {
     assert.equal(metrics.ejectionShortfall, 0);
     assert.deepEqual(getUnsellableAtAuctionStart(args, supply, assets, [0], [1]), [0n]);
   });
+
+  // a 5.0.0 rebalance started from `initialAssets`, opened at `currentPrices` (or the initial prices)
+  const ejectCase = (c: {
+    shares: string;
+    decimals: bigint[];
+    initialAssets: bigint[];
+    targetBasket: bigint[];
+    prices: number[];
+    currentPrices?: number[];
+    startPriceError: number[];
+    openPriceError: number[];
+    priceControl: PriceControl;
+    weightControl: boolean;
+    deferWeights?: boolean;
+    finalStageAt?: number;
+  }) => {
+    const supply = bn(`${c.shares}e18`);
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply,
+      c.decimals.map((_, i) => `T${i}`),
+      c.initialAssets,
+      c.decimals,
+      c.targetBasket,
+      c.prices,
+      c.startPriceError,
+      c.decimals.map(() => 1e12),
+      c.weightControl,
+      c.deferWeights ?? false,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: c.priceControl,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    const open = (r: Rebalance, assets: bigint[]) =>
+      getOpenAuction(
+        FolioVersion.V5,
+        r,
+        supply,
+        supply,
+        c.initialAssets,
+        c.targetBasket,
+        assets,
+        c.decimals,
+        c.currentPrices ?? c.prices,
+        c.openPriceError,
+        c.finalStageAt ?? 0.9,
+      );
+
+    // {tok} buy limit, as RebalancingLib.getBid() computes it
+    const buyLimit = (args: OpenAuctionArgs, j: number): bigint =>
+      (((args.newLimits.low * args.newWeights[j].low) / bn("1e18")) * supply) / bn("1e27");
+
+    return { supply, rebalance, open, buyLimit };
+  };
+
+  it("several kept tokens: reopening keeps buy limits when narrowed spot weights move the spot limit", () => {
+    // A's price halved past its weight range: A can only reach its target through limits.low, and B's weight must
+    // come down to stay within its cap
+    const { rebalance, open, buyLimit } = ejectCase({
+      shares: "100",
+      decimals: [18n, 18n, 18n],
+      initialAssets: [bn("100e18"), 0n, 0n],
+      targetBasket: [0n, bn("0.5e18"), bn("0.5e18")],
+      prices: [1, 1, 1],
+      currentPrices: [1, 0.5, 2],
+      startPriceError: [0.5, 0.5, 0.5],
+      openPriceError: [0.1, 0.1, 0.1],
+      priceControl: PriceControl.PARTIAL,
+      weightControl: true,
+      finalStageAt: 0.7,
+    });
+    const assets = [bn("10e18"), bn("80e18"), bn("25e18")];
+
+    const [args, metrics] = open(rebalance, assets);
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert(buyLimit(args, 1) <= bn("100.1e18"), `A ${buyLimit(args, 1)}`);
+    assert(buyLimit(args, 2) <= bn("25.025e18"), `B ${buyLimit(args, 2)}`);
+    assert(buyLimit(args, 1) > bn("90e18"), "A can buy toward its target");
+
+    const [reopened] = open(narrowTo(rebalance, args), assets);
+    assert.equal(buyLimit(reopened, 1), buyLimit(args, 1));
+    assert.equal(buyLimit(reopened, 2), buyLimit(args, 2));
+  });
+
+  it("several kept tokens: raises limits.low when the token that can buy has a fixed weight", () => {
+    // A (indivisible) has no weight range and needs one more unit; B's weight can move but cannot absorb a whole E
+    const { supply, rebalance, open, buyLimit } = ejectCase({
+      shares: "100",
+      decimals: [0n, 0n, 18n],
+      initialAssets: [100n, 0n, 0n],
+      targetBasket: [0n, bn("0.5e18"), bn("0.5e18")],
+      prices: [1, 1, 1],
+      startPriceError: [0.1, 0, 0.25],
+      openPriceError: [0, 0, 0],
+      priceControl: PriceControl.ATOMIC_SWAP,
+      weightControl: true,
+    });
+    const assets = [1n, 48n, bn("48.98e18")];
+
+    const [args, metrics] = open(rebalance, assets);
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.equal(buyLimit(args, 1), 49n);
+    assert(buyLimit(args, 2) <= bn("49.03899e18"), `B ${buyLimit(args, 2)}`);
+    assert.equal(simulateBids(args, supply, assets, [0], [1, 2])[0], 0n);
+  });
+
+  it("several kept tokens: coarse weights never round past the cap", () => {
+    // 1e12 shares: one D27 weight unit is 1,000 indivisible tokens, so the next weight up would double A and B
+    const { rebalance, open, buyLimit } = ejectCase({
+      shares: "1000000000000",
+      decimals: [18n, 0n, 0n],
+      initialAssets: [bn("2000e18"), 0n, 0n],
+      targetBasket: [0n, bn("0.5e18"), bn("0.5e18")],
+      prices: [1, 1, 1],
+      startPriceError: [0.1, 0.1, 0.1],
+      openPriceError: [0.1, 0.1, 0.1],
+      priceControl: PriceControl.PARTIAL,
+      weightControl: true,
+      deferWeights: true,
+    });
+
+    const [args] = open(rebalance, [bn("100e18"), 950n, 950n]);
+    assert(buyLimit(args, 1) <= 1001n, `A ${buyLimit(args, 1)}`);
+    assert(buyLimit(args, 2) <= 1001n, `B ${buyLimit(args, 2)}`);
+  });
+
+  it("several kept tokens: caps buy limits against the target balance, not the round's own floor", () => {
+    // the share value is below the basket value, so the round's nominal weights.low sit above target
+    const { rebalance, open, buyLimit } = ejectCase({
+      shares: "100",
+      decimals: [18n, 18n, 18n],
+      initialAssets: [bn("100e18"), 0n, 0n],
+      targetBasket: [0n, bn("0.5e18"), bn("0.5e18")],
+      prices: [1, 1, 1],
+      currentPrices: [1, 0.9, 0.9],
+      startPriceError: [0.25, 0.25, 0.25],
+      openPriceError: [0.1, 0.1, 0.1],
+      priceControl: PriceControl.PARTIAL,
+      weightControl: true,
+    });
+
+    const [args, metrics] = open(rebalance, [bn("5e18"), bn("50e18"), bn("50e18")]);
+    assert.equal(metrics.round, AuctionRound.EJECT);
+
+    // {tok} target: $95 / 2 / $0.90 = 475/9 each, plus 0.1%
+    const cap = (bn("475e18") * 1001n) / (9n * 1000n);
+    assert(buyLimit(args, 1) <= cap, `A ${buyLimit(args, 1)}`);
+    assert(buyLimit(args, 2) <= cap, `B ${buyLimit(args, 2)}`);
+  });
+
+  it("ejectionShortfall: sells the largest ejected lots first", () => {
+    // one $4 unit and one $1 unit of room: E2 ($4) must go to A ($4) for E1 ($1) to fit B ($1)
+    const { rebalance, open } = ejectCase({
+      shares: "100",
+      decimals: [0n, 0n, 0n, 0n],
+      initialAssets: [100n, 0n, 0n, 0n],
+      targetBasket: [0n, 0n, bn("0.84e18"), bn("0.16e18")],
+      prices: [1, 4, 4, 1],
+      startPriceError: [0.01, 0.01, 0.01, 0.01],
+      openPriceError: [0, 0, 0, 0],
+      priceControl: PriceControl.ATOMIC_SWAP,
+      weightControl: false,
+    });
+
+    const [, metrics] = open(rebalance, [1n, 1n, 20n, 15n]);
+    assert.equal(metrics.ejectionShortfall, 0);
+  });
+
+  it("ejectionShortfall: rounds each size-capped auction's bid separately", () => {
+    // one B per auction buys a single $3 E: three units of room sell three E, not five
+    const { rebalance, open } = ejectCase({
+      shares: "100",
+      decimals: [0n, 0n],
+      initialAssets: [100n, 0n],
+      targetBasket: [0n, bn("1e18")],
+      prices: [3, 5],
+      startPriceError: [0.01, 0.01],
+      openPriceError: [0, 0],
+      priceControl: PriceControl.ATOMIC_SWAP,
+      weightControl: false,
+    });
+    rebalance.tokens[1].maxAuctionSize = 1n;
+
+    const [, metrics] = open(rebalance, [5n, 57n]);
+    assert.equal(metrics.ejectionShortfall, 6);
+  });
+
+  it("deferWeights: getTargetBasket reads a high-value indivisible removal as a removal", () => {
+    // one $1,000 indivisible unit in a $1,000 Folio: its placeholder weight of 1 reads as 1e-6 of the value
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      bn("1000e18"),
+      ["E", "B"],
+      [1n, 0n],
+      [0n, 18n],
+      [0n, bn("1e18")],
+      [1000, 1],
+      [0.1, 0.1],
+      [1e12, 1e12],
+      true,
+      true,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    assert.equal(startArgs.tokens[0].weight.spot, 1n);
+    assert.deepEqual(
+      getTargetBasket(
+        startArgs.tokens.map((t) => t.weight),
+        [1000, 1],
+        [0n, 18n],
+        false,
+      ),
+      [0n, bn("1e18")],
+    );
+  });
 });

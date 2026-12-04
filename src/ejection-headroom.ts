@@ -9,13 +9,17 @@ const MAX_TOKEN_BUY_AMOUNT = 10n ** 36n;
 
 const BINARY_SEARCH_STEPS = 64;
 
-// {1/1000} Most a kept token's buy floor may rise above its nominal value while several kept tokens can absorb the
+// most distinct bid sizes simulated per token pair: each size repeats as often as it fits, then a smaller one follows
+const MAX_BID_SIZES = 64;
+
+// {1} Most a kept token's buy limit may exceed its target balance while several kept tokens can absorb the
 // ejection. A raised floor is permanent: if bidders deliver one buy token over another, the next FINAL round cannot
 // sell the overfilled token back below its floor. Whatever needs more headroom clears in later EJECT rounds, as fills
 // shrink the ejected remainder.
-const MAX_SHARED_HEADROOM_PER_MILLE = 1n;
+const MAX_SHARED_HEADROOM = new Decimal("0.001");
 
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
+const max = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
 
 export interface EjectionHeadroomResult {
@@ -36,10 +40,15 @@ export interface EjectionHeadroomParams {
   priceError: DecimalType[]; // {1}
   decimalScale: DecimalType[]; // {tok/wholeTok}
   auctionPrices: PriceRange[]; // D27{nanoUSD/tok}
-  nominalWeightLows: bigint[]; // D27{tok/BU} weights.low before they are fit to the on-chain ranges
+  targetBalances: DecimalType[]; // {tok} balance at the token's target share of value, at current prices
   maxAuctionSizes?: bigint[]; // {tok}; 5.0.0+
   rebalanceLimits: RebalanceLimits; // D18{BU/share}
   weightBounds: WeightRange[]; // D27{tok/BU}
+}
+
+interface Candidate {
+  limits: RebalanceLimits;
+  weights: WeightRange[];
 }
 
 /**
@@ -59,8 +68,10 @@ export interface EjectionHeadroomParams {
  * Capacity is sized for what this auction can sell: whatever maxAuctionSize leaves behind clears in a later
  * EJECT round, which sizes its own headroom.
  *
- * With several kept tokens, no kept token's buy floor rises more than MAX_SHARED_HEADROOM_PER_MILLE above its
- * nominal value. Since EJECT rounds keep the high side open, a later round adds headroom for whatever is left.
+ * With several kept tokens, no kept token's buy limit exceeds its target balance by more than MAX_SHARED_HEADROOM
+ * (or its next whole unit, or the floor already committed on-chain). As limits.low rises, capped weights.low come
+ * down within their ranges, so a token whose weight cannot rise still gains headroom through limits.low. Since
+ * EJECT rounds keep the high side open, a later round adds headroom for whatever is left.
  *
  * Mutates `newLimits` and `newWeights` in place.
  */
@@ -101,89 +112,90 @@ export const applyEjectionHeadroom = (
 
   const capped = (amount: bigint, cap: bigint | undefined): bigint => (cap === undefined ? amount : min(amount, cap));
 
+  // {tok} buy limit, as RebalancingLib.getBid() computes it: both steps round down
+  const buyLimitBal = (limitLow: bigint, weightLow: bigint): bigint =>
+    (((limitLow * weightLow) / D18n) * supply) / D27n;
+
   // {tok} mirrors RebalancingLib.getBid(); without size caps, across every remaining auction
-  const buyAvailable = (
-    limits: RebalanceLimits,
-    weights: WeightRange[],
-    bals: bigint[],
-    j: number,
-    sizeCaps: boolean,
-  ): bigint => {
-    const buyLimitBal = (((limits.low * weights[j].low) / D18n) * supply) / D27n;
-    const available = buyLimitBal > bals[j] ? buyLimitBal - bals[j] : 0n;
+  const buyAvailable = (limits: RebalanceLimits, weights: WeightRange[], j: number, sizeCaps: boolean): bigint => {
+    const buyLimit = buyLimitBal(limits.low, weights[j].low);
+    const available = buyLimit > assets[j] ? buyLimit - assets[j] : 0n;
     return sizeCaps ? capped(available, maxAuctionSize(j)) : available;
   };
 
   // {tok} mirrors RebalancingLib.getBid(); without size caps, across every remaining auction
-  const sellAvailable = (
-    limits: RebalanceLimits,
-    weights: WeightRange[],
-    bals: bigint[],
-    i: number,
-    sizeCaps: boolean,
-  ): bigint => {
-    const sellLimitBal = ceilDiv(ceilDiv(limits.high * weights[i].high, D18n) * supply, D27n);
-    const available = bals[i] > sellLimitBal ? bals[i] - sellLimitBal : 0n;
+  const sellAvailable = (limits: RebalanceLimits, weights: WeightRange[], i: number, sizeCaps: boolean): bigint => {
+    const sellLimit = ceilDiv(ceilDiv(limits.high * weights[i].high, D18n) * supply, D27n);
+    const available = assets[i] > sellLimit ? assets[i] - sellLimit : 0n;
 
     // a zero size cap never sells, in any auction
     return sizeCaps || maxAuctionSize(i) == 0n ? capped(available, maxAuctionSize(i)) : available;
   };
 
-  // {buyTok} the most a single bid can buy
-  const bidLimit = (j: number): bigint => capped(MAX_TOKEN_BUY_AMOUNT, maxAuctionSize(j));
-
   // {tok} balance of each ejected token left after every possible fill at sizing prices
-  // kept-token surpluses sell first, as the worst case for the ejection
-  // each seller fills the buyer with the most remaining capacity first: fewer partial bids lose less to rounding up
+  // kept-token surpluses sell first, as the worst case for the ejection; then the largest ejected lots, each into the
+  // buyer with the most remaining capacity: fewer partial bids lose less to rounding up
+  // without size caps, every auction is at least one bid, so no bid is larger than one auction's size caps
   const getUnsellable = (limits: RebalanceLimits, weights: WeightRange[], sizeCaps = true): bigint[] => {
-    const bals = [...assets];
-    const buyRemaining = bals.map((_, j: number) =>
-      inRebalance[j] ? buyAvailable(limits, weights, bals, j, sizeCaps) : 0n,
-    );
+    const sellable = indices.map((i: number) => (inRebalance[i] ? sellAvailable(limits, weights, i, sizeCaps) : 0n));
+    const sellRemaining = [...sellable];
+    const buyRemaining = indices.map((j: number) => (inRebalance[j] ? buyAvailable(limits, weights, j, sizeCaps) : 0n));
 
-    const sellers = indices.filter((i: number) => inRebalance[i]);
-    sellers.sort((a: number, b: number) => Number(isEjected(a)) - Number(isEjected(b)));
+    // {tok} the most a single bid can buy or sell
+    const buyPerBid = (j: number): bigint =>
+      sizeCaps ? MAX_TOKEN_BUY_AMOUNT : capped(MAX_TOKEN_BUY_AMOUNT, maxAuctionSize(j));
+    const sellPerBid = (i: number): bigint | undefined => (sizeCaps ? undefined : maxAuctionSize(i));
+
+    // D27{nanoUSD} = {tok} * D27{nanoUSD/tok}
+    const byValueDesc = (amounts: bigint[], prices: bigint[]) => (a: number, b: number) => {
+      const valueA = amounts[a] * prices[a];
+      const valueB = amounts[b] * prices[b];
+      return valueA > valueB ? -1 : valueA < valueB ? 1 : a - b;
+    };
+
+    const sellPrices = sizingPrices.map((range: PriceRange) => range.high);
+    const buyPrices = sizingPrices.map((range: PriceRange) => range.low);
+
+    const sellers = indices.filter((i: number) => sellRemaining[i] > 0n);
+    sellers.sort((a: number, b: number) => {
+      if (isEjected(a) != isEjected(b)) {
+        return isEjected(a) ? 1 : -1;
+      }
+
+      return byValueDesc(sellRemaining, sellPrices)(a, b);
+    });
 
     for (const i of sellers) {
-      let sellRemaining = sellAvailable(limits, weights, bals, i, sizeCaps);
-
-      // D27{nanoUSD} = {tok} * D27{nanoUSD/tok}
       const buyers = indices.filter((j: number) => j != i && buyRemaining[j] > 0n);
-      buyers.sort((a: number, b: number) => {
-        const valueA = buyRemaining[a] * sizingPrices[a].low;
-        const valueB = buyRemaining[b] * sizingPrices[b].low;
-        return valueA > valueB ? -1 : valueA < valueB ? 1 : a - b;
-      });
+      buyers.sort(byValueDesc(buyRemaining, buyPrices));
 
       for (const j of buyers) {
-        if (sellRemaining == 0n) {
-          break;
-        }
-
         // D27{buyTok/sellTok}
         const price = ceilDiv(sizingPrices[i].high * D27n, sizingPrices[j].low);
 
-        // a single sell unit can cost more than any one bid may buy
-        if (ceilDiv(price, D27n) > bidLimit(j)) {
-          continue;
+        for (let size = 0; size < MAX_BID_SIZES && sellRemaining[i] > 0n; size++) {
+          // {sellTok} zero when a single sell unit costs more than one bid can buy
+          const sellAmount = capped(
+            min(sellRemaining[i], (min(buyRemaining[j], buyPerBid(j)) * D27n) / price),
+            sellPerBid(i),
+          );
+          if (sellAmount == 0n) {
+            break;
+          }
+
+          // {buyTok}
+          const bidAmount = ceilDiv(sellAmount * price, D27n);
+
+          // identical bids, as many as fit
+          const bids = min(sellRemaining[i] / sellAmount, buyRemaining[j] / bidAmount);
+          sellRemaining[i] -= bids * sellAmount;
+          buyRemaining[j] -= bids * bidAmount;
         }
-
-        // {sellTok}
-        const sellAmount = min(sellRemaining, (buyRemaining[j] * D27n) / price);
-        if (sellAmount == 0n) {
-          continue;
-        }
-
-        // {buyTok}
-        const bidAmount = ceilDiv(sellAmount * price, D27n);
-
-        sellRemaining -= sellAmount;
-        bals[i] -= sellAmount;
-        buyRemaining[j] -= bidAmount;
       }
     }
 
-    return bals.map((bal: bigint, i: number) => (isEjected(i) ? bal : 0n));
+    // {tok} what could not be sold, plus what was never available to sell
+    return indices.map((i: number) => (isEjected(i) ? assets[i] - (sellable[i] - sellRemaining[i]) : 0n));
   };
 
   const limitsAt = (low: bigint): RebalanceLimits => {
@@ -192,7 +204,7 @@ export const applyEjectionHeadroom = (
   };
 
   // D18{BU/share} the highest limits.low the rebalance allows
-  const rangeLimitLow = rebalanceLimits.high > newLimits.low ? rebalanceLimits.high : newLimits.low;
+  const rangeLimitLow = max(rebalanceLimits.high, newLimits.low);
 
   // === shortfall: the most headroom the on-chain ranges allow, over every remaining auction ===
 
@@ -213,45 +225,52 @@ export const applyEjectionHeadroom = (
   // with a single kept token there is nothing for bidders to misallocate
   const shared = indices.filter(isKept).length > 1;
 
-  // D45{BU/share * tok/BU} highest buy floor (limits.low * weights.low) for each kept token, if capped
-  const floorCaps: (bigint | undefined)[] = indices.map((j: number) => {
+  // {tok} highest buy limit for each kept token, if capped: its target balance plus MAX_SHARED_HEADROOM, at least up
+  // to its next whole unit (an indivisible token short by a fraction cannot otherwise buy), and never below the floor
+  // already committed on-chain
+  const balanceCaps: (bigint | undefined)[] = indices.map((j: number) => {
     if (!shared || !isKept(j)) {
       return undefined;
     }
 
-    // anchored to this round's nominal floor, so reopening without fills does not compound
-    const floor = newLimits.low * newWeights[j].low;
-    const nominalFloor = newLimits.low * params.nominalWeightLows[j];
-    const sharedFloor = nominalFloor + (nominalFloor * MAX_SHARED_HEADROOM_PER_MILLE) / 1000n;
+    const target = params.targetBalances[j];
+    const withHeadroom = bn(target.mul(ONE.add(MAX_SHARED_HEADROOM)).toDecimalPlaces(0, Decimal.ROUND_DOWN));
+    const nextUnit = bn(target.toDecimalPlaces(0, Decimal.ROUND_UP));
+    const committed = buyLimitBal(rebalanceLimits.low, weightBounds[j].low);
 
-    // at least up to the next whole token unit: an indivisible token short by a fraction cannot otherwise buy
-    // {tok} = D45 * {share} / D45, rounded up
-    const nextUnit = ceilDiv(nominalFloor * supply, D18n * D27n);
-    const unitFloor = ceilDiv(nextUnit * D27n, supply) * D18n;
-
-    const allowed = sharedFloor > unitFloor ? sharedFloor : unitFloor;
-    return floor > allowed ? floor : allowed;
+    return max(committed, max(withHeadroom, nextUnit));
   });
 
-  // D27{tok/BU} highest weights.low for token j at the current limits
-  // rounded up: a floor just short of its cap can round down to one token unit less
-  const maxWeightLow = (j: number): bigint => {
-    const cap = floorCaps[j];
-    return cap === undefined ? weightBounds[j].high : min(weightBounds[j].high, ceilDiv(cap, newLimits.low));
+  // D45{BU/share * tok/BU} highest floor(limits.low * weights.low / D18) * D18 + (D18 - 1) within token j's cap
+  const maxProduct = (cap: bigint): bigint => (((cap + 1n) * D27n - 1n) / supply + 1n) * D18n - 1n;
+
+  // D27{tok/BU} highest weights.low within token j's range and cap, at limits.low `low`
+  const maxWeightLow = (j: number, low: bigint): bigint => {
+    const cap = balanceCaps[j];
+    return cap === undefined || low == 0n ? weightBounds[j].high : min(weightBounds[j].high, maxProduct(cap) / low);
   };
 
-  // D18{BU/share} highest limits.low with the given weights, rounded up like maxWeightLow()
-  const maxLimitLow = (weights: WeightRange[]): bigint => {
-    let highest = rangeLimitLow;
-    indices.forEach((j: number) => {
-      const cap = floorCaps[j];
-      if (cap !== undefined && weights[j].low > 0n) {
-        highest = min(highest, ceilDiv(cap, weights[j].low));
-      }
-    });
+  // D18{BU/share} highest limits.low that keeps every capped token within its cap, at the bottom of its weight range
+  const maxLimitLow = indices.reduce((highest: bigint, j: number) => {
+    const cap = balanceCaps[j];
+    return cap === undefined || weightBounds[j].low == 0n
+      ? highest
+      : min(highest, maxProduct(cap) / weightBounds[j].low);
+  }, rangeLimitLow);
 
-    return highest > newLimits.low ? highest : newLimits.low;
-  };
+  // capped weights.low come down as limits.low rises, as far as their ranges allow
+  const candidateAt = (low: bigint, weights: WeightRange[]): Candidate => ({
+    limits: limitsAt(low),
+    weights: weights.map((weight: WeightRange, j: number) => {
+      const highest = maxWeightLow(j, low);
+      return weight.low <= highest ? weight : { ...weight, low: max(highest, weightBounds[j].low) };
+    }),
+  });
+
+  // the round's own limits and weights, within the caps: the round can overshoot them, e.g. once earlier rounds have
+  // narrowed the weight ranges
+  const baseLow = min(newLimits.low, maxLimitLow);
+  const base = candidateAt(baseLow, newWeights);
 
   // === candidates ===
 
@@ -260,13 +279,13 @@ export const applyEjectionHeadroom = (
   const deficitIndices = indices.filter(
     (j: number) =>
       isKept(j) &&
-      newWeights[j].low > 0n &&
-      newWeights[j].low < maxWeightLow(j) &&
-      newLimits.low * newWeights[j].low * supply > assets[j] * D18n * D27n,
+      base.weights[j].low > 0n &&
+      base.weights[j].low < maxWeightLow(j, baseLow) &&
+      baseLow * base.weights[j].low * supply > assets[j] * D18n * D27n,
   );
 
   const weightsAt = (factor: DecimalType): WeightRange[] =>
-    newWeights.map((weight: WeightRange, j: number) => {
+    base.weights.map((weight: WeightRange, j: number) => {
       if (!deficitIndices.includes(j)) {
         return weight;
       }
@@ -274,7 +293,7 @@ export const applyEjectionHeadroom = (
       // D27{tok/BU}
       const low = min(
         bn(new Decimal(weight.low.toString()).mul(factor).toDecimalPlaces(0, Decimal.ROUND_UP)),
-        maxWeightLow(j),
+        maxWeightLow(j, baseLow),
       );
 
       const spot = weight.spot > low ? weight.spot : low;
@@ -283,78 +302,76 @@ export const applyEjectionHeadroom = (
 
   // {1} enough to put every deficit token at its highest weight
   const maxFactor = deficitIndices
-    .map((j: number) => new Decimal(maxWeightLow(j).toString()).div(newWeights[j].low.toString()))
+    .map((j: number) => new Decimal(maxWeightLow(j, baseLow).toString()).div(base.weights[j].low.toString()))
     .reduce((a, b) => (a.gt(b) ? a : b), ONE);
 
   const maxWeights = weightsAt(maxFactor);
-  const maxLimits = limitsAt(maxLimitLow(maxWeights));
+  const best = candidateAt(maxLimitLow, maxWeights);
 
   // {tok} the least each ejected token can be left with in this auction
-  const target = getUnsellable(maxLimits, maxWeights);
+  const target = getUnsellable(best.limits, best.weights);
 
-  const reachesTarget = (limits: RebalanceLimits, weights: WeightRange[]): boolean =>
-    getUnsellable(limits, weights).every((bal: bigint, i: number) => bal <= target[i]);
+  const reachesTarget = (candidate: Candidate): boolean =>
+    getUnsellable(candidate.limits, candidate.weights).every((bal: bigint, i: number) => bal <= target[i]);
 
-  const result = (): EjectionHeadroomResult => ({
-    shortfall,
-    clearsThisAuction: getUnsellable(newLimits, newWeights).every((bal: bigint) => bal == 0n),
-  });
+  let chosen = base;
 
-  if (reachesTarget(newLimits, newWeights)) {
-    return result();
-  }
+  if (!reachesTarget(chosen)) {
+    // === 1. weights of tokens already in deficit ===
 
-  // === 1. weights of tokens already in deficit ===
+    let weights = base.weights;
 
-  let weights = newWeights;
+    if (deficitIndices.length > 0) {
+      if (reachesTarget(candidateAt(baseLow, maxWeights))) {
+        // geometric: deferred weight ranges reach MAX_WEIGHT, so the factor can span many orders of magnitude
+        let lo = ONE;
+        let hi = maxFactor;
+        for (let step = 0; step < BINARY_SEARCH_STEPS; step++) {
+          const mid = lo.mul(hi).sqrt();
+          if (reachesTarget(candidateAt(baseLow, weightsAt(mid)))) {
+            hi = mid;
+          } else {
+            lo = mid;
+          }
+        }
 
-  if (deficitIndices.length > 0) {
-    if (reachesTarget(newLimits, maxWeights)) {
-      // geometric: deferred weight ranges reach MAX_WEIGHT, so the factor can span many orders of magnitude
-      let lo = ONE;
-      let hi = maxFactor;
-      for (let step = 0; step < BINARY_SEARCH_STEPS; step++) {
-        const mid = lo.mul(hi).sqrt();
-        if (reachesTarget(newLimits, weightsAt(mid))) {
+        weights = weightsAt(hi);
+      } else {
+        weights = maxWeights;
+      }
+    }
+
+    chosen = candidateAt(baseLow, weights);
+
+    // === 2. limits ===
+
+    if (!reachesTarget(chosen)) {
+      // reachable: `target` is reached at maxLimitLow with maxWeights
+      let lo = baseLow;
+      let hi = maxLimitLow;
+      while (hi - lo > 1n) {
+        const mid = (lo + hi) / 2n;
+        if (reachesTarget(candidateAt(mid, weights))) {
           hi = mid;
         } else {
           lo = mid;
         }
       }
 
-      weights = weightsAt(hi);
-    } else {
-      weights = maxWeights;
+      chosen = candidateAt(hi, weights);
     }
   }
 
-  // === 2. limits ===
+  newLimits.low = chosen.limits.low;
+  newLimits.spot = chosen.limits.spot;
+  newLimits.high = chosen.limits.high;
 
-  let limits: RebalanceLimits = newLimits;
-
-  if (!reachesTarget(limits, weights)) {
-    // reachable: `target` is reached at maxLimits and maxWeights
-    let lo = newLimits.low;
-    let hi = maxLimitLow(weights);
-    while (hi - lo > 1n) {
-      const mid = (lo + hi) / 2n;
-      if (reachesTarget(limitsAt(mid), weights)) {
-        hi = mid;
-      } else {
-        lo = mid;
-      }
-    }
-
-    limits = limitsAt(hi);
-  }
-
-  newLimits.low = limits.low;
-  newLimits.spot = limits.spot;
-  newLimits.high = limits.high;
-
-  weights.forEach((weight: WeightRange, j: number) => {
+  chosen.weights.forEach((weight: WeightRange, j: number) => {
     newWeights[j] = weight;
   });
 
-  return result();
+  return {
+    shortfall,
+    clearsThisAuction: getUnsellable(newLimits, newWeights).every((bal: bigint) => bal == 0n),
+  };
 };

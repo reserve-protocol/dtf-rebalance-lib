@@ -87,8 +87,8 @@ export enum AuctionRound {
  * @param deficitTokens The list of tokens in deficit
  * @param deficitTokenSizes {USD} The USD size of the deficit token
  * @param ejectionShortfall {USD} Value of ejected tokens that cannot clear at sizing prices (the auction price range,
- *                          capped to the declared price error), even with the most buy headroom the on-chain ranges
- *                          allow; nonzero means the ejection may strand
+ *                          capped to the declared price error) over any number of auctions, even with the most buy
+ *                          headroom the on-chain ranges and size caps allow; nonzero means the ejection may strand
  */
 export interface AuctionMetrics {
   round: AuctionRound;

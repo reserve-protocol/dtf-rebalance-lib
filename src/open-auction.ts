@@ -14,7 +14,9 @@ import { getOpenAuction as getOpenAuction_5_0_0 } from "./5.0.0/open-auction";
 import { getOpenAuction as getOpenAuction_6_0_0 } from "./6.0.0/open-auction";
 
 // {1} Largest share of basket value a spot weight of 1 can hold and still be read as a removal placeholder
-const REMOVAL_PLACEHOLDER_MAX_PORTION = new Decimal("1e-9");
+// a removal is far more likely than a target that rounds to a weight of exactly 1; above this share, a single weight
+// unit is too coarse to tell them apart. Callers that know the proposal's target basket should pass it directly.
+const REMOVAL_PLACEHOLDER_MAX_PORTION = new Decimal("1e-3");
 
 /**
  * Generator for the `_targetBasket` parameter
@@ -60,7 +62,7 @@ export const getTargetBasket = (
   const totalValue = vals.reduce((a, b) => a.add(b));
 
   // spot weight of 1 is also the 5.0.0 deferWeights placeholder for a removal, see getStartRebalance()
-  // the two are indistinguishable on-chain: treat it as a removal only when it would hold a negligible value
+  // the two are indistinguishable on-chain: treat it as a removal unless it would hold a material share of value
   const isRemoval = vals.map(
     (val: DecimalType, i: number) =>
       _initialWeights[i].spot == 1n && val.div(totalValue).lt(REMOVAL_PLACEHOLDER_MAX_PORTION),

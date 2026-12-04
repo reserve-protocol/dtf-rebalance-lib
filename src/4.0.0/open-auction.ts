@@ -318,9 +318,6 @@ export const getOpenAuction = (
     high: new Decimal(newLimits.high.toString()).div(D18d),
   };
 
-  // D27{tok/BU} weights.low before they are fit to the on-chain ranges
-  const nominalWeightLows: bigint[] = [];
-
   // D27{tok/BU}
   const newWeights = rebalance.weights.map((weightRange, i) => {
     // {wholeTok/wholeBU} = {USD/wholeShare} * {1} / {wholeBU/wholeShare} / {USD/wholeTok}
@@ -347,8 +344,6 @@ export const getOpenAuction = (
                 .mul(decimalScale[i]),
             ),
     };
-
-    nominalWeightLows.push(newWeightsD27.low);
 
     // enforce relative ordering
     if (newWeightsD27.low > newWeightsD27.spot) {
@@ -454,7 +449,10 @@ export const getOpenAuction = (
         priceError,
         decimalScale,
         auctionPrices: newPrices,
-        nominalWeightLows,
+        // {tok} = {USD/wholeShare} * {1} / {USD/wholeTok} * {wholeShare} * {tok/wholeTok}
+        targetBalances: targetBasket.map((portion: DecimalType, i: number) =>
+          shareValue.mul(portion).div(prices[i]).mul(supply).mul(decimalScale[i]),
+        ),
         rebalanceLimits: rebalance.limits,
         weightBounds: rebalance.weights,
       },
