@@ -13,11 +13,6 @@ import { getOpenAuction as getOpenAuction_4_0_0 } from "./4.0.0/open-auction";
 import { getOpenAuction as getOpenAuction_5_0_0 } from "./5.0.0/open-auction";
 import { getOpenAuction as getOpenAuction_6_0_0 } from "./6.0.0/open-auction";
 
-// {1} Largest share of basket value a spot weight of 1 can hold and still be read as a removal placeholder
-// a removal is far more likely than a target that rounds to a weight of exactly 1; above this share, a single weight
-// unit is too coarse to tell them apart. Callers that know the proposal's target basket should pass it directly.
-const REMOVAL_PLACEHOLDER_MAX_PORTION = new Decimal("1e-3");
-
 /**
  * Generator for the `_targetBasket` parameter
  *
@@ -59,22 +54,16 @@ export const getTargetBasket = (
     return new Decimal(initialWeight.spot.toString()).div(decimalScale).mul(price).div(D9d);
   });
 
-  const totalValue = vals.reduce((a, b) => a.add(b));
-
-  // {0, 1, MAX_WEIGHT} is the 5.0.0 deferWeights placeholder for a removal, see getStartRebalance(), but also a
-  // deferred target that rounds to a spot weight of 1: treat it as a removal unless it would hold a material share
-  const isRemoval = vals.map(
-    (val: DecimalType, i: number) =>
-      _initialWeights[i].low == 0n &&
-      _initialWeights[i].spot == 1n &&
-      _initialWeights[i].high == D27n * D27n &&
-      val.div(totalValue).lt(REMOVAL_PLACEHOLDER_MAX_PORTION),
+  // {0, 1, MAX_WEIGHT} is the 5.0.0 deferWeights placeholder for a zero target, see getStartRebalance()
+  // a zero target ejects the token in getOpenAuction(); to keep it instead, pass a nonzero target there
+  const isPlaceholder = _initialWeights.map(
+    (weight: WeightRange) => weight.low == 0n && weight.spot == 1n && weight.high == D27n * D27n,
   );
 
-  const keptValue = vals.reduce((a, b, i) => (isRemoval[i] ? a : a.add(b)), new Decimal(0));
+  const totalValue = vals.reduce((a, b, i) => (isPlaceholder[i] ? a : a.add(b)), new Decimal(0));
 
   // D18{1} = {USD/wholeBU} / {USD/wholeBU} * D18
-  return vals.map((val: DecimalType, i: number) => (isRemoval[i] ? 0n : bn(val.div(keptValue).mul(D18d))));
+  return vals.map((val: DecimalType, i: number) => (isPlaceholder[i] ? 0n : bn(val.div(totalValue).mul(D18d))));
 };
 
 /**
@@ -87,7 +76,7 @@ export const getTargetBasket = (
  * @param _supply {share} The totalSupply() of the basket, today
  * @param _initialSupply {share} The totalSupply() at time rebalance was first proposed
  * @param _initialAssets {tok} Initial asset balances in the Folio, e.g result of folio.totalAssets() at time rebalance was first proposed
- * @param _targetBasket D18{1} Result of calling `getTargetBasket()`
+ * @param _targetBasket D18{1} Result of calling `getTargetBasket()`, or the intended target; from 5.0.0, a zero entry ejects the token
  * @param _assets {tok} Current asset balances in the Folio, e.g result of folio.totalAssets(), today
  * @param _decimals Decimals of each token
  * @param _prices {USD/wholeTok} USD prices for each *whole* token, today

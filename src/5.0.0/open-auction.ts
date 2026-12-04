@@ -15,7 +15,7 @@ import { Rebalance, TokenRebalanceParams } from "./types";
  * @param _supply {share} The totalSupply() of the basket, today
  * @param _initialSupply {share} The totalSupply() at time rebalance was first proposed
  * @param _initialAssets {tok} Initial asset balances in the Folio, e.g result of folio.totalAssets() at time rebalance was first proposed
- * @param _targetBasket D18{1} Result of calling `getTargetBasket()`
+ * @param _targetBasket D18{1} Result of calling `getTargetBasket()`, or the intended target; a zero entry ejects the token
  * @param _assets {tok} Current asset balances in the Folio, e.g result of folio.totalAssets(), today
  * @param _decimals Decimals of each token
  * @param _prices {USD/wholeTok} USD prices for each *whole* token, today
@@ -157,12 +157,23 @@ export const getOpenAuction = (
 
   // calculate portionBeingEjected
 
+  // a token is ejected when this auction sets its spot weight to zero: the caller decides through `targetBasket`, unless
+  // the weight range only allows zero. The start range alone does not decide it: with deferWeights any token can go to
+  // zero, and a spot weight of 1 is a real weight unless the caller targets zero
   const ejectionIndices: number[] = [];
   for (let i = 0; i < rebalance.tokens.length; i++) {
-    const spotWeight = rebalance.tokens[i].weight.spot;
+    const { token, inRebalance, weight } = rebalance.tokens[i];
+    if (!inRebalance) {
+      continue;
+    }
 
-    // spot weight of 1 is the deferWeights placeholder for a removal, see getStartRebalance()
-    if (rebalance.tokens[i].inRebalance && (spotWeight == 0n || (spotWeight == 1n && targetBasket[i].isZero()))) {
+    if (targetBasket[i].isZero()) {
+      if (weight.low > 0n) {
+        throw new Error(`Token ${token}: zero target, but its weight range does not reach zero`);
+      }
+
+      ejectionIndices.push(i);
+    } else if (weight.high == 0n) {
       ejectionIndices.push(i);
     }
   }

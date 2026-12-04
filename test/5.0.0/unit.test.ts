@@ -2033,7 +2033,7 @@ describe("Final-stage ejection headroom", () => {
     assert.equal(metrics.ejectionShortfall, 0);
   });
 
-  it("deferWeights: getTargetBasket keeps a legitimate spot weight of 1", () => {
+  it("deferWeights: a spot weight of 1 is a real weight when the caller targets it", () => {
     // 1e9 shares holding indivisible tokens: a 25% target rounds to the same spot weight as a removal placeholder
     const supply = bn("1e27");
     const startArgs = getStartRebalance(
@@ -2052,13 +2052,17 @@ describe("Final-stage ejection headroom", () => {
 
     assert.equal(startArgs.tokens[0].weight.spot, 1n);
 
-    const targetBasket = getTargetBasket(
-      startArgs.tokens.map((t) => t.weight),
-      [1, 1],
-      [0n, 0n],
-      false,
+    // getTargetBasket() reads the placeholder range as a zero target; the caller passes the intended target instead
+    assert.deepEqual(
+      getTargetBasket(
+        startArgs.tokens.map((t) => t.weight),
+        [1, 1],
+        [0n, 0n],
+        false,
+      ),
+      [0n, bn("1e18")],
     );
-    assert.deepEqual(targetBasket, [bn("0.25e18"), bn("0.75e18")]);
+    const targetBasket = [bn("0.25e18"), bn("0.75e18")];
 
     const rebalance: Rebalance = {
       nonce: 1n,
@@ -2561,5 +2565,94 @@ describe("Final-stage ejection headroom", () => {
       false,
     );
     assert(targetBasket[0] > 0n, `${targetBasket[0]}`);
+  });
+
+  // a 5.0.0 deferWeights rebalance proposing A/B/C at 30/30/40
+  const startDeferredABC = (): Rebalance => {
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      bn("100e18"),
+      ["A", "B", "C"],
+      [bn("30e18"), bn("30e18"), bn("40e18")],
+      [18n, 18n, 18n],
+      [bn("0.3e18"), bn("0.3e18"), bn("0.4e18")],
+      [1, 1, 1],
+      [0.1, 0.1, 0.1],
+      [1e12, 1e12, 1e12],
+      true,
+      true,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    return {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+  };
+
+  it("deferWeights: a token the caller drops at openAuction is ejected from its first auction", () => {
+    const rebalance = startDeferredABC();
+    assert(rebalance.tokens[0].weight.spot > 1n, "A is not a removal at start");
+
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      bn("100e18"),
+      bn("100e18"),
+      [bn("30e18"), bn("30e18"), bn("40e18")],
+      [0n, bn("0.5e18"), bn("0.5e18")],
+      [bn("30e18"), bn("30e18"), bn("40e18")],
+      [18n, 18n, 18n],
+      [1, 1, 1],
+      [0.01, 0.01, 0.01],
+      0.9,
+    );
+
+    assert.equal(metrics.round, AuctionRound.EJECT);
+    assert.deepEqual(args.newWeights[0], { low: 0n, spot: 0n, high: 0n });
+  });
+
+  it("throws on a zero target whose weight range does not reach zero", () => {
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      bn("100e18"),
+      ["A", "B"],
+      [bn("50e18"), bn("50e18")],
+      [18n, 18n],
+      [bn("0.5e18"), bn("0.5e18")],
+      [1, 1],
+      [0.1, 0.1],
+      [1e12, 1e12],
+      true,
+      false,
+    ) as StartRebalanceArgsPartial_5_0_0;
+
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens,
+      limits: startArgs.limits,
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    assert.throws(
+      () =>
+        getOpenAuction(
+          FolioVersion.V5,
+          rebalance,
+          bn("100e18"),
+          bn("100e18"),
+          [bn("50e18"), bn("50e18")],
+          [0n, bn("1e18")],
+          [bn("50e18"), bn("50e18")],
+          [18n, 18n],
+          [1, 1],
+          [0.01, 0.01],
+          0.9,
+        ),
+      /does not reach zero/,
+    );
   });
 });

@@ -101,7 +101,7 @@ The algorithm progresses through three types of auction rounds:
 ### 1. Eject Round (`EJECT`)
 
 - **Purpose**: Remove tokens with zero target weight from the portfolio
-- **Trigger**: When `portionBeingEjected > 0` (tokens with `weight.spot == 0` still hold value; with `deferWeights`, a removal starts at the placeholder `weight.spot == 1`, which `getTargetBasket()` reads as a removal unless it would hold at least 0.1% of the basket's value). Takes precedence over PROGRESS and FINAL, including after `finalStageAt` is reached
+- **Trigger**: When `portionBeingEjected > 0`: tokens whose spot weight this auction sets to zero still hold value. That is decided at `openAuction`, by a zero entry in `targetBasket` (or a weight range that only allows zero), not by the start range: with `deferWeights` any token can go to zero, and a removal's placeholder `weight.spot == 1` is a real weight unless the target is zero. `getTargetBasket()` reads the exact `{0, 1, MAX_WEIGHT}` placeholder range as a zero target (5.0.0+; 4.0.0 keeps `weight.spot == 0`). Takes precedence over PROGRESS and FINAL, including after `finalStageAt` is reached
 - **Special Handling**:
   - `limits.high` and kept-token `weights.high` stay at the rebalance's current values, holding kept-token surpluses aside so ejected tokens fill the deficits first
   - Ejected tokens get zero weights, so they can be sold in full

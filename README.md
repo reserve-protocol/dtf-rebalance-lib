@@ -72,7 +72,7 @@ Each call to `getOpenAuction()` produces one of three round types:
 | `_supply` | `bigint` | Current total share supply |
 | `_initialSupply` | `bigint` | Supply at rebalance start |
 | `_initialAssets` | `bigint[]` | Token balances at rebalance start |
-| `_targetBasket` | `bigint[]` | D18 ideal basket proportions |
+| `_targetBasket` | `bigint[]` | D18 ideal basket proportions; from `V5`, a zero entry ejects the token |
 | `_assets` | `bigint[]` | Current token balances |
 | `_decimals` | `bigint[]` | Token decimals |
 | `_prices` | `number[]` | Current USD prices per whole token |
@@ -91,6 +91,6 @@ Folio `V6` uses the same rebalance math as `V5`, plus protocol ABI differences: 
 
 ## Utility functions
 
-- **`getTargetBasket(weights, prices, decimals)`** -- Computes the D18 target basket proportions from initial weights and prices.
+- **`getTargetBasket(weights, prices, decimals)`** -- Computes the D18 target basket proportions from initial weights and prices. A 5.0.0 `deferWeights` removal placeholder (`{0, 1, MAX_WEIGHT}`) reads as a zero target; with `deferWeights`, pass the intended target to `getOpenAuction()` instead where it differs.
 - **`getBasketDistribution(balances, prices, decimals)`** -- Returns the D18 value distribution across tokens given current balances and prices.
 - **`getBasketAccuracy(balances, prices, decimals, weights)`** -- Returns a 0-to-1 score measuring how closely current balances match the target weights.
