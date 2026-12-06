@@ -2614,7 +2614,7 @@ describe("Final-stage ejection headroom", () => {
     assert.deepEqual(args.newWeights[0], { low: 0n, spot: 0n, high: 0n });
   });
 
-  it("throws on a zero target whose weight range does not reach zero", () => {
+  it("a zero target on a range that does not reach zero sells the token down to its lowest weight", () => {
     const startArgs = getStartRebalance(
       FolioVersion.V5,
       bn("100e18"),
@@ -2636,24 +2636,75 @@ describe("Final-stage ejection headroom", () => {
       limits: startArgs.limits,
       timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
     };
+    const floor = rebalance.tokens[0].weight.low;
+    assert(floor > 0n);
 
-    assert.throws(
-      () =>
-        getOpenAuction(
-          FolioVersion.V5,
-          rebalance,
-          bn("100e18"),
-          bn("100e18"),
-          [bn("50e18"), bn("50e18")],
-          [0n, bn("1e18")],
-          [bn("50e18"), bn("50e18")],
-          [18n, 18n],
-          [1, 1],
-          [0.01, 0.01],
-          0.9,
-        ),
-      /does not reach zero/,
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      bn("100e18"),
+      bn("100e18"),
+      [bn("50e18"), bn("50e18")],
+      [0n, bn("1e18")],
+      [bn("50e18"), bn("50e18")],
+      [18n, 18n],
+      [1, 1],
+      [0.01, 0.01],
+      0.9,
     );
+
+    assert.notEqual(metrics.round, AuctionRound.EJECT);
+    assert.deepEqual(args.newWeights[0], { low: floor, spot: floor, high: floor });
+  });
+
+  it("deferWeights: a removal collapsed by openAuctionUnrestricted() still sells down on a zero target", () => {
+    const supply = bn("100e18");
+    const startArgs = getStartRebalance(
+      FolioVersion.V5,
+      supply,
+      ["A", "B", "C"],
+      [bn("20e18"), bn("40e18"), bn("40e18")],
+      [18n, 18n, 18n],
+      [0n, bn("0.5e18"), bn("0.5e18")],
+      [1, 1, 1],
+      [0.1, 0.1, 0.1],
+      [1e12, 1e12, 1e12],
+      true,
+      true,
+    ) as StartRebalanceArgsPartial_5_0_0;
+    assert.deepEqual(startArgs.tokens[0].weight, { low: 0n, spot: 1n, high: bn("1e54") });
+
+    // openAuctionUnrestricted() collapses every range to its spot: the placeholder becomes {1, 1, 1}
+    const collapse = (spot: bigint) => ({ low: spot, spot, high: spot });
+    const rebalance: Rebalance = {
+      nonce: 1n,
+      priceControl: PriceControl.PARTIAL,
+      tokens: startArgs.tokens.map((params) => ({ ...params, weight: collapse(params.weight.spot) })),
+      limits: collapse(startArgs.limits.spot),
+      timestamps: { startedAt: 0n, restrictedUntil: 0n, availableUntil: 0n },
+    };
+
+    const assets = [bn("10e18"), bn("45e18"), bn("45e18")];
+    const [args, metrics] = getOpenAuction(
+      FolioVersion.V5,
+      rebalance,
+      supply,
+      supply,
+      [bn("20e18"), bn("40e18"), bn("40e18")],
+      [0n, bn("0.5e18"), bn("0.5e18")],
+      assets,
+      [18n, 18n, 18n],
+      [1, 1, 1],
+      [0.01, 0.01, 0.01],
+      0.9,
+    );
+
+    assert.deepEqual(args.newWeights[0], { low: 1n, spot: 1n, high: 1n });
+    assert.deepEqual(metrics.surplusTokens, ["A"]);
+
+    // A sells into B and C up to their targets
+    const after = simulateBids(args, supply, assets, [0], [1, 2]);
+    assert.deepEqual(after.slice(1), [bn("50e18"), bn("50e18")]);
   });
 
   // a 5.0.0 rebalance as getRebalance() returns it after getStartRebalance()
@@ -2843,7 +2894,7 @@ describe("Final-stage ejection headroom", () => {
     assert(args.newWeights[2].spot > 0n, `${args.newWeights[2].spot}`);
   });
 
-  it("throws when every token in the rebalance would be ejected", () => {
+  it("throws when no token that stays in the rebalance has a target", () => {
     assert.throws(
       () =>
         getOpenAuction(
@@ -2859,7 +2910,7 @@ describe("Final-stage ejection headroom", () => {
           [0.01, 0.01, 0.01],
           0.9,
         ),
-      /every token in the rebalance would be ejected/,
+      /no token that stays in the rebalance has a target/,
     );
   });
 

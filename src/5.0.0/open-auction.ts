@@ -15,7 +15,8 @@ import { Rebalance, TokenRebalanceParams } from "./types";
  * @param _supply {share} The totalSupply() of the basket, today
  * @param _initialSupply {share} The totalSupply() at time rebalance was first proposed
  * @param _initialAssets {tok} Initial asset balances in the Folio, e.g result of folio.totalAssets() at time rebalance was first proposed
- * @param _targetBasket D18{1} Result of calling `getTargetBasket()`, or the intended target; a zero entry ejects the token
+ * @param _targetBasket D18{1} Result of calling `getTargetBasket()`, or the intended target; a zero entry ejects the token,
+ *                      or sells it down to its lowest weight if its range does not reach zero
  * @param _assets {tok} Current asset balances in the Folio, e.g result of folio.totalAssets(), today
  * @param _decimals Decimals of each token
  * @param _prices {USD/wholeTok} USD prices for each *whole* token, today
@@ -174,8 +175,13 @@ export const getOpenAuction = (
     }
 
     if (targetBasket[i].isZero()) {
+      // e.g. a 5.0.0 deferWeights removal placeholder {0, 1, MAX_WEIGHT} that openAuctionUnrestricted() collapsed to
+      // {1, 1, 1}: it cannot reach zero, so it stays and sells down to the bottom of its range
       if (weight.low > 0n) {
-        throw new Error(`Token ${token}: zero target, but its weight range does not reach zero`);
+        console.log(
+          `      ⚠️  ${token}: zero target, but its weight range does not reach zero; selling down to its lowest weight`,
+        );
+        continue;
       }
 
       ejectionIndices.push(i);
@@ -184,19 +190,18 @@ export const getOpenAuction = (
     }
   }
 
-  // ejected tokens sell into the tokens that stay, so at least one must stay
-  if (
-    rebalance.tokens.every(
-      (params: TokenRebalanceParams, i: number) => !params.inRebalance || ejectionIndices.includes(i),
-    )
-  ) {
-    throw new Error("every token in the rebalance would be ejected: targetBasket needs a positive entry to buy into");
-  }
-
-  // only tokens that stay in the rebalance are bought: a positive target on an ejected token (whose range only allows
-  // zero) or on a token outside the rebalance goes to them, pro rata, or every one of them would stop short
+  // only tokens that stay in the rebalance are bought
   const isBought = (i: number): boolean => rebalance.tokens[i].inRebalance && !ejectionIndices.includes(i);
 
+  // everything sold goes into the tokens that stay, so at least one must have a target
+  if (!targetBasket.some((portion: DecimalType, i: number) => isBought(i) && portion.gt(ZERO))) {
+    throw new Error(
+      "no token that stays in the rebalance has a target: targetBasket needs a positive entry to buy into",
+    );
+  }
+
+  // a positive target on an ejected token (whose range only allows zero) or on a token outside the rebalance goes to
+  // the tokens that stay, pro rata, or every one of them would stop short
   // {1}
   const unboughtTarget = targetBasket.reduce(
     (sum: DecimalType, portion: DecimalType, i: number) => (isBought(i) ? sum : sum.add(portion)),

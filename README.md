@@ -72,7 +72,7 @@ Each call to `getOpenAuction()` produces one of three round types:
 | `_supply` | `bigint` | Current total share supply |
 | `_initialSupply` | `bigint` | Supply at rebalance start |
 | `_initialAssets` | `bigint[]` | Token balances at rebalance start |
-| `_targetBasket` | `bigint[]` | D18 ideal basket proportions; from `V5`, a zero entry ejects the token |
+| `_targetBasket` | `bigint[]` | D18 ideal basket proportions; from `V5`, a zero entry ejects the token, or sells it down to its lowest weight if its range does not reach zero |
 | `_assets` | `bigint[]` | Current token balances |
 | `_decimals` | `bigint[]` | Token decimals |
 | `_prices` | `number[]` | Current USD prices per whole token |
