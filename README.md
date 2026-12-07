@@ -105,3 +105,16 @@ pnpm build       # compile the published library into dist/
 pnpm test:unit   # unit tests
 pnpm test:e2e    # fork tests; needs Foundry and the RPC URLs from .env.example
 ```
+
+## Releasing
+
+Releases are published manually by a maintainer; CI never publishes. Bump `version` in `package.json` in a PR, merge it, then from an up-to-date `main` checkout:
+
+```sh
+git switch main && git pull --ff-only
+pnpm install --frozen-lockfile
+pnpm test:unit
+pnpm publish   # builds dist/ first; asks for your npm 2FA
+```
+
+`pnpm publish` refuses to run off `main`, with uncommitted or untracked files, or when `main` is behind `origin`.
