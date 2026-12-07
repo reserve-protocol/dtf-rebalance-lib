@@ -1,12 +1,22 @@
 name: Publish
 
+# Publishes to npm via trusted publishing (OIDC): no npm token is stored. npm trusts this
+# workflow file (publish.yml) running in the npm-publish environment, which only main can use.
+
 on:
   push:
     branches: main
 
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  # Install and build without id-token access, so dependency code can't publish.
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -19,7 +29,30 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm pack --out package.tgz
 
-      - uses: JS-DevTools/npm-publish@v3
+      - uses: actions/upload-artifact@v7
         with:
-          token: ${{ secrets.NPM_TOKEN }}
+          name: package
+          path: package.tgz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+
+      # Publishes only if this version is not on npm yet.
+      - uses: JS-DevTools/npm-publish@adb65b3e0d15329b47ad3b279d8b5afd05ef77ad # v4.1.6
+        with:
+          package: package.tgz
