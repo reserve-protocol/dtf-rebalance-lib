@@ -1,10 +1,16 @@
 packages:
   - packages/*
 
+# npm-style flat node_modules: foundry.toml remaps reserve-index-dtf's Solidity
+# dependencies by path, and the Hardhat 2 harness imports toolbox peers directly.
+nodeLinker: hoisted
+
 # reserve-index-dtf (pinned by commit) depends on other github: packages.
 blockExoticSubdeps: false
 minimumReleaseAge: 1440
 
 allowBuilds:
   esbuild: false
+  keccak: false
   protobufjs: false
+  secp256k1: false
