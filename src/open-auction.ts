@@ -1,6 +1,8 @@
 import { Decimal } from "./utils";
 
-import { bn, D9d, D18d } from "./numbers";
+import type { Decimal as DecimalType } from "decimal.js-light";
+
+import { bn, D9d, D18d, D27n } from "./numbers";
 import { AuctionMetrics, FolioVersion, OpenAuctionArgs, WeightRange } from "./types";
 
 import { Rebalance as Rebalance_4_0_0 } from "./4.0.0/types";
@@ -52,10 +54,28 @@ export const getTargetBasket = (
     return new Decimal(initialWeight.spot.toString()).div(decimalScale).mul(price).div(D9d);
   });
 
-  const totalValue = vals.reduce((a, b) => a.add(b));
+  // {0, 1, MAX_WEIGHT} is the 5.0.0 deferWeights placeholder for a zero target, see getStartRebalance()
+  // a zero target ejects the token in getOpenAuction(); to keep it instead, pass a nonzero target there
+  const isPlaceholder = _initialWeights.map(
+    (weight: WeightRange) => weight.low == 0n && weight.spot == 1n && weight.high == D27n * D27n,
+  );
+
+  const totalValue = vals.reduce((a, b, i) => (isPlaceholder[i] ? a : a.add(b)), new Decimal(0));
+  if (totalValue.lte(0)) {
+    // e.g. real weights of 1, which read as placeholders
+    throw new Error("no token has a target weight: pass the intended target basket to getOpenAuction() instead");
+  }
 
   // D18{1} = {USD/wholeBU} / {USD/wholeBU} * D18
-  return vals.map((val) => bn(val.div(totalValue).mul(D18d)));
+  // a token with a target never rounds to zero, which would eject it
+  return vals.map((val: DecimalType, i: number) => {
+    if (isPlaceholder[i]) {
+      return 0n;
+    }
+
+    const portion = bn(val.div(totalValue).mul(D18d));
+    return portion == 0n && val.gt(0) ? 1n : portion;
+  });
 };
 
 /**
@@ -68,7 +88,7 @@ export const getTargetBasket = (
  * @param _supply {share} The totalSupply() of the basket, today
  * @param _initialSupply {share} The totalSupply() at time rebalance was first proposed
  * @param _initialAssets {tok} Initial asset balances in the Folio, e.g result of folio.totalAssets() at time rebalance was first proposed
- * @param _targetBasket D18{1} Result of calling `getTargetBasket()`
+ * @param _targetBasket D18{1} Result of calling `getTargetBasket()`, or the intended target; from 5.0.0, a zero entry ejects the token
  * @param _assets {tok} Current asset balances in the Folio, e.g result of folio.totalAssets(), today
  * @param _decimals Decimals of each token
  * @param _prices {USD/wholeTok} USD prices for each *whole* token, today
