@@ -1,0 +1,10 @@
+packages:
+  - packages/*
+
+# reserve-index-dtf (pinned by commit) depends on other github: packages.
+blockExoticSubdeps: false
+minimumReleaseAge: 1440
+
+allowBuilds:
+  esbuild: false
+  protobufjs: false

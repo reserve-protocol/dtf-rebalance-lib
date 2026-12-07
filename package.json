@@ -14,20 +14,17 @@
     "LICENSE.md",
     "README.md"
   ],
-  "workspaces": [
-    "packages/*"
-  ],
   "scripts": {
     "clean": "rm -rf dist",
     "compile": "hardhat compile",
-    "compile:dtf-artifacts": "FOUNDRY_PROFILE=reserve-index-dtf forge build --skip script --skip test",
-    "build": "npm run clean && tsc --project tsconfig.build.json",
-    "build:internal-tools": "npm run build -w @reserve-protocol/dtf-rebalance-tools",
-    "build:tools": "npm run build:internal-tools",
-    "prepublishOnly": "npm run build",
-    "test": "npm run test:unit && npm run test:e2e",
+    "compile:dtf-artifacts": "node scripts/compile-dtf-artifacts.mjs",
+    "build": "pnpm clean && tsc --project tsconfig.build.json",
+    "build:internal-tools": "pnpm --filter @reserve-protocol/dtf-rebalance-tools build",
+    "build:tools": "pnpm build:internal-tools",
+    "prepublishOnly": "pnpm build",
+    "test": "pnpm test:unit && pnpm test:e2e",
     "test:unit": "node --test --require ts-node/register test/**/unit.test.ts",
-    "pretest:e2e": "npm run compile:dtf-artifacts",
+    "pretest:e2e": "pnpm compile:dtf-artifacts",
     "test:e2e": "hardhat test packages/tools/test/*.test.ts --bail"
   },
   "publishConfig": {
@@ -61,5 +58,6 @@
     "prettier": "^3.5.3",
     "ts-node": "^10.9.2",
     "typescript": "^5.8.3"
-  }
+  },
+  "packageManager": "pnpm@11.29.0"
 }

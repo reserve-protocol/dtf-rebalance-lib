@@ -94,3 +94,14 @@ Folio `V6` uses the same rebalance math as `V5`, plus protocol ABI differences: 
 - **`getTargetBasket(weights, prices, decimals)`** -- Computes the D18 target basket proportions from initial weights and prices. A 5.0.0 `deferWeights` removal placeholder (`{0, 1, MAX_WEIGHT}`) reads as a zero target, so real weights of 1 are indistinguishable from it, and it throws if every token reads that way; with `deferWeights`, pass the intended target to `getOpenAuction()` instead where it differs. A token with a nonzero weight never rounds to a zero target, so a tiny weight stays in the basket rather than being ejected.
 - **`getBasketDistribution(balances, prices, decimals)`** -- Returns the D18 value distribution across tokens given current balances and prices.
 - **`getBasketAccuracy(balances, prices, decimals, weights)`** -- Returns a 0-to-1 score measuring how closely current balances match the target weights.
+
+## Development
+
+The repo uses [pnpm](https://pnpm.io) (pinned in `packageManager`; run `corepack enable pnpm` once) and Node 24.
+
+```sh
+pnpm install
+pnpm build       # compile the published library into dist/
+pnpm test:unit   # unit tests
+pnpm test:e2e    # fork tests; needs Foundry and the RPC URLs from .env.example
+```
