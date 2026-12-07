@@ -1,14 +1,12 @@
-import "@nomicfoundation/hardhat-ethers";
-import { HardhatRuntimeEnvironment } from "hardhat/types";
-import { time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
 import { Contract } from "ethers";
 
-import { bn } from "../../../src/numbers";
-import { FolioVersion } from "../../../src/types";
+import { bn } from "../../../src/numbers.js";
+import { FolioVersion } from "../../../src/types.js";
 
-import { startRebalance } from "./start-rebalance";
-import { doAuctions } from "./do-auctions";
-import { getAssetPrices, getTokenNameAndSymbol, normalizePrices } from "./utils";
+import { startRebalance } from "./start-rebalance.js";
+import { doAuctions } from "./do-auctions.js";
+import { getAssetPrices, getTokenNameAndSymbol, normalizePrices } from "./utils.js";
 
 // Shared context for validation rebalances
 interface RebalanceContext {
@@ -28,20 +26,20 @@ interface RebalanceContext {
 }
 
 async function getRebalanceContext(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
   pricesRec?: Record<string, { currentPrice: number; snapshotPrice: number }>,
   chainId?: number,
 ): Promise<RebalanceContext> {
-  const [bidder] = await hre.ethers.getSigners();
+  const [bidder] = await connection.ethers.getSigners();
 
-  const admin = await hre.ethers.getSigner(
+  const admin = await connection.ethers.getSigner(
     await folio.getRoleMember("0x0000000000000000000000000000000000000000000000000000000000000000", 0),
   );
-  const rebalanceManager = await hre.ethers.getSigner(
+  const rebalanceManager = await connection.ethers.getSigner(
     await folio.getRoleMember("0x4ff6ae4d6a29e79ca45c6441bdc89b93878ac6118485b33c8baa3749fc3cb130", 0), // REBALANCE_MANAGER
   );
-  const auctionLauncher = await hre.ethers.getSigner(
+  const auctionLauncher = await connection.ethers.getSigner(
     await folio.getRoleMember("0x13ff1b2625181b311f257c723b5e6d366eb318b212d9dd694c48fcf227659df5", 0), // AUCTION_LAUNCHER
   );
 
@@ -54,14 +52,14 @@ async function getRebalanceContext(
   if (pricesRec) {
     normalizedPrices = normalizePrices(pricesRec);
   } else if (chainId) {
-    const raw = await getAssetPrices(tokens, chainId, await time.latest());
+    const raw = await getAssetPrices(tokens, chainId, await connection.networkHelpers.time.latest());
     normalizedPrices = normalizePrices(raw);
   } else {
     throw new Error("Validation rebalance requires either pricesRec or chainId");
   }
 
   const decimals = await Promise.all(
-    tokens.map(async (asset: string) => (await hre.ethers.getContractAt("IERC20Metadata", asset)).decimals()),
+    tokens.map(async (asset: string) => (await connection.ethers.getContractAt("IERC20Metadata", asset)).decimals()),
   );
 
   const basketValues = rawBalances.map(
@@ -102,7 +100,7 @@ async function getRebalanceContext(
  * Tokens must already be mocked (via doAuctions or mockBasketTokens).
  */
 export async function validateWeightShift(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
   folioLensTyped: Contract,
   pricesRec?: Record<string, { currentPrice: number; snapshotPrice: number }>,
@@ -110,7 +108,7 @@ export async function validateWeightShift(
 ) {
   console.log(`\n🧪 Validation weight shift...`);
 
-  const ctx = await getRebalanceContext(hre, folio, pricesRec, chainId);
+  const ctx = await getRebalanceContext(connection, folio, pricesRec, chainId);
 
   if (ctx.tokens.length < 2) {
     console.log(`   ⚠️ Basket has fewer than 2 tokens — skipping validation weight shift`);
@@ -134,7 +132,7 @@ export async function validateWeightShift(
     return;
   }
 
-  const shiftAmount = bn((0.10 * 10 ** 18).toString()); // 10 percentage points
+  const shiftAmount = bn((0.1 * 10 ** 18).toString()); // 10 percentage points
 
   // Guard: skip if largest token has less than 10%
   if (ctx.targetBasketBigIntWeights[firstIdx] < shiftAmount) {
@@ -142,8 +140,8 @@ export async function validateWeightShift(
     return;
   }
 
-  const firstSymbol = await getTokenNameAndSymbol(hre, ctx.tokens[firstIdx]);
-  const secondSymbol = await getTokenNameAndSymbol(hre, ctx.tokens[secondIdx]);
+  const firstSymbol = await getTokenNameAndSymbol(connection, ctx.tokens[firstIdx]);
+  const secondSymbol = await getTokenNameAndSymbol(connection, ctx.tokens[secondIdx]);
   console.log(`   ⚖️ Shifting 10% from ${firstSymbol} to ${secondSymbol}`);
 
   // Apply shift
@@ -158,9 +156,14 @@ export async function validateWeightShift(
 
   await startRebalance(
     FolioVersion.V5,
-    hre,
+    connection,
     { folio, folioLensTyped },
-    { bidder: ctx.bidder, rebalanceManager: ctx.rebalanceManager, auctionLauncher: ctx.auctionLauncher, admin: ctx.admin },
+    {
+      bidder: ctx.bidder,
+      rebalanceManager: ctx.rebalanceManager,
+      auctionLauncher: ctx.auctionLauncher,
+      admin: ctx.admin,
+    },
     ctx.tokens,
     targetBasketRec,
     ctx.normalizedPrices,
@@ -170,9 +173,14 @@ export async function validateWeightShift(
 
   const { totalError } = await doAuctions(
     FolioVersion.V5,
-    hre,
+    connection,
     { folio, folioLensTyped },
-    { bidder: ctx.bidder, rebalanceManager: ctx.rebalanceManager, auctionLauncher: ctx.auctionLauncher, admin: ctx.admin },
+    {
+      bidder: ctx.bidder,
+      rebalanceManager: ctx.rebalanceManager,
+      auctionLauncher: ctx.auctionLauncher,
+      admin: ctx.admin,
+    },
     ctx.tokens,
     ctx.initialSupply,
     ctx.initialAssetsRec,
@@ -194,7 +202,7 @@ export async function validateWeightShift(
  * Tokens must already be mocked (via doAuctions or mockBasketTokens).
  */
 export async function validateEjectAndAdd(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
   folioLensTyped: Contract,
   pricesRec?: Record<string, { currentPrice: number; snapshotPrice: number }>,
@@ -202,7 +210,7 @@ export async function validateEjectAndAdd(
 ) {
   console.log(`\n🧪 Validation eject & add...`);
 
-  const ctx = await getRebalanceContext(hre, folio, pricesRec, chainId);
+  const ctx = await getRebalanceContext(connection, folio, pricesRec, chainId);
 
   if (ctx.tokens.length < 2) {
     console.log(`   ⚠️ Basket has fewer than 2 tokens — skipping validation eject & add`);
@@ -216,15 +224,15 @@ export async function validateEjectAndAdd(
   }
 
   // Deploy a new ERC20Mock token
-  const ERC20MockFactory = await hre.ethers.getContractFactory("ERC20Mock");
+  const ERC20MockFactory = await connection.ethers.getContractFactory("ERC20Mock");
   const newToken = await ERC20MockFactory.deploy();
   await newToken.waitForDeployment();
   await (await newToken.init("Mock Token", "MOCK", 18n)).wait();
   const newTokenAddress = await newToken.getAddress();
 
-  const ejectedSymbol = await getTokenNameAndSymbol(hre, ctx.tokens[maxIdx]);
+  const ejectedSymbol = await getTokenNameAndSymbol(connection, ctx.tokens[maxIdx]);
   const ejectedWeight = ctx.targetBasketBigIntWeights[maxIdx];
-  const ejectedPct = (Number(ejectedWeight) / 10 ** 18 * 100).toFixed(2);
+  const ejectedPct = ((Number(ejectedWeight) / 10 ** 18) * 100).toFixed(2);
   console.log(`   💨 Ejecting ${ejectedSymbol} (${ejectedPct}%) / 🆕 Adding MOCK`);
 
   // Build new token list: existing + new mock
@@ -263,9 +271,14 @@ export async function validateEjectAndAdd(
 
   await startRebalance(
     FolioVersion.V5,
-    hre,
+    connection,
     { folio, folioLensTyped },
-    { bidder: ctx.bidder, rebalanceManager: ctx.rebalanceManager, auctionLauncher: ctx.auctionLauncher, admin: ctx.admin },
+    {
+      bidder: ctx.bidder,
+      rebalanceManager: ctx.rebalanceManager,
+      auctionLauncher: ctx.auctionLauncher,
+      admin: ctx.admin,
+    },
     allTokens,
     targetBasketRec,
     normalizedPrices,
@@ -275,9 +288,14 @@ export async function validateEjectAndAdd(
 
   await doAuctions(
     FolioVersion.V5,
-    hre,
+    connection,
     { folio, folioLensTyped },
-    { bidder: ctx.bidder, rebalanceManager: ctx.rebalanceManager, auctionLauncher: ctx.auctionLauncher, admin: ctx.admin },
+    {
+      bidder: ctx.bidder,
+      rebalanceManager: ctx.rebalanceManager,
+      auctionLauncher: ctx.auctionLauncher,
+      admin: ctx.admin,
+    },
     allTokens,
     ctx.initialSupply,
     initialAssetsRec,

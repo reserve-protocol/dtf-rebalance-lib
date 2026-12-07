@@ -1,16 +1,16 @@
-import hre from "hardhat";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
+import { network } from "hardhat";
 import { Contract } from "ethers";
-import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
-import { time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
+import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types";
 
-import { FolioVersion } from "../../../src/types";
+import { FolioVersion } from "../../../src/types.js";
 
-import { getAssetPrices, logPercentages, normalizePrices } from "../hardhat/utils";
-import { initializeChainState, setupContractsAndSigners } from "../hardhat/setup";
-import { startRebalance } from "../hardhat/start-rebalance";
-import { doAuctions } from "../hardhat/do-auctions";
+import { getAssetPrices, logPercentages, normalizePrices } from "../hardhat/utils.js";
+import { initializeChainState, setupContractsAndSigners } from "../hardhat/setup.js";
+import { startRebalance } from "../hardhat/start-rebalance.js";
+import { doAuctions } from "../hardhat/do-auctions.js";
 
-import { FOLIO_CONFIGS, CHAIN_BLOCK_NUMBERS } from "../hardhat/config";
+import { FOLIO_CONFIGS, CHAIN_BLOCK_NUMBERS } from "../hardhat/config.js";
 
 const TEST_FOLIO_CONFIGS = FOLIO_CONFIGS.filter((f) => f.name === "BED");
 
@@ -25,12 +25,14 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
     let auctionLauncher: HardhatEthersSigner;
     let initialTimestamp: number;
 
+    let connection: NetworkConnection<ChainType>;
+
     before(async function () {
       this.timeout(60000);
       const blockNumber = CHAIN_BLOCK_NUMBERS[folioConfig.chainId];
-      await initializeChainState(hre, folioConfig, blockNumber);
+      connection = await initializeChainState(network, folioConfig, blockNumber);
 
-      const contractsAndSigners = await setupContractsAndSigners(hre, folioConfig);
+      const contractsAndSigners = await setupContractsAndSigners(connection, folioConfig);
 
       folio = contractsAndSigners.folio;
       folioLensTyped = contractsAndSigners.folioLensTyped;
@@ -40,7 +42,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
       auctionLauncher = contractsAndSigners.auctionLauncher;
 
       // Capture initial timestamp for price fetching
-      initialTimestamp = await time.latest();
+      initialTimestamp = await connection.networkHelpers.time.latest();
     });
 
     // Initialize tokens once outside the loop to keep them constant
@@ -49,6 +51,10 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
     before(async function () {
       const [tokens] = await folio.totalAssets();
       orderedTokens = [...tokens];
+    });
+
+    after(async function () {
+      await connection?.close();
     });
 
     const NUM_FUZZ_RUNS = 100;
@@ -105,7 +111,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
         const initialValues: Record<string, number> = {};
         for (const token of orderedTokens) {
           const price = pricesRec[token.toLowerCase()].snapshotPrice || 0;
-          const decimals = await (await hre.ethers.getContractAt("IERC20Metadata", token)).decimals();
+          const decimals = await (await connection.ethers.getContractAt("IERC20Metadata", token)).decimals();
           const value = (price * Number(assetsRec[token])) / Number(10n ** decimals);
           initialValues[token] = value;
           totalInitialValue += value;
@@ -116,7 +122,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
         });
         console.log(`Initial basket: [${initialPercentages.join(", ")}]`);
 
-        const ejectSymbol = await (await hre.ethers.getContractAt("IERC20Metadata", tokenToEject)).symbol();
+        const ejectSymbol = await (await connection.ethers.getContractAt("IERC20Metadata", tokenToEject)).symbol();
         const ejectValue = initialValues[tokenToEject];
         const ejectPercent = ((ejectValue / totalInitialValue) * 100).toFixed(2);
         console.log(
@@ -129,7 +135,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
         // Setup the rebalance
         await startRebalance(
           FolioVersion.V5,
-          hre,
+          connection,
           { folio, folioLensTyped },
           { bidder, rebalanceManager, auctionLauncher, admin },
           orderedTokens,
@@ -154,7 +160,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
         // Execute the auctions
         await doAuctions(
           FolioVersion.V5,
-          hre,
+          connection,
           { folio, folioLensTyped },
           { bidder, rebalanceManager, auctionLauncher, admin },
           orderedTokens,

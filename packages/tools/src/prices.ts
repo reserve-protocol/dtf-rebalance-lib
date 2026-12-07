@@ -1,4 +1,4 @@
-import { loadSdk } from "./sdk";
+import { loadSdk } from "./sdk.js";
 
 export type TokenPriceWithSnapshot = Record<string, { currentPrice: number; snapshotPrice: number }>;
 

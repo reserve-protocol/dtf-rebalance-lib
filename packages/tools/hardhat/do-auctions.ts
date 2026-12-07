@@ -1,31 +1,29 @@
-import "@nomicfoundation/hardhat-ethers";
-import { HardhatRuntimeEnvironment } from "hardhat/types";
-import { time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
 import { expect } from "chai";
 import { Contract } from "ethers";
 
-import { whileImpersonating, toPlainObject, createPriceLookup, logPercentages, mockBasketTokens } from "./utils";
-import { bn } from "../../../src/numbers";
+import { whileImpersonating, toPlainObject, createPriceLookup, logPercentages, mockBasketTokens } from "./utils.js";
+import { bn } from "../../../src/numbers.js";
 import {
   AuctionRound,
   FolioVersion,
   type AuctionMetrics,
   type OpenAuctionArgs,
   type WeightRange,
-} from "../../../src/types";
-import { getOpenAuction, getTargetBasket } from "../../../src/open-auction";
-import type { RebalanceContracts, RebalanceSigners } from "./types";
+} from "../../../src/types.js";
+import { getOpenAuction, getTargetBasket } from "../../../src/open-auction.js";
+import type { RebalanceContracts, RebalanceSigners } from "./types.js";
 import {
   getAuctionLengthForVersion,
   getRebalanceForVersion,
   submitOpenAuctionForVersion,
   toRebalanceView,
   type VersionedRebalance,
-} from "./versioned-folio";
+} from "./versioned-folio.js";
 
 export async function doAuctions(
   version: FolioVersion,
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   contracts: RebalanceContracts,
   signers: RebalanceSigners,
   orderedTokens: string[],
@@ -46,7 +44,7 @@ export async function doAuctions(
   // Get decimals for all tokens
   const allDecimalsRec: Record<string, bigint> = {};
   for (const token of orderedTokens) {
-    const tokenContract = await hre.ethers.getContractAt("IERC20Metadata", token);
+    const tokenContract = await connection.ethers.getContractAt("IERC20Metadata", token);
     allDecimalsRec[token] = await tokenContract.decimals();
   }
 
@@ -91,7 +89,7 @@ export async function doAuctions(
   }
 
   // Replace tokens with mocks
-  const mockedTokensRec = await mockBasketTokens(hre, await folio.getAddress(), orderedTokens);
+  const mockedTokensRec = await mockBasketTokens(connection, await folio.getAddress(), orderedTokens);
 
   // function definitions
 
@@ -110,7 +108,7 @@ export async function doAuctions(
 
   const doAuction = async (auctionNumber: number): Promise<[OpenAuctionArgs, AuctionMetrics]> => {
     // can have fewer tokens than orderedTokens, because some have been successfully ejected
-    const rebalanceState: VersionedRebalance = await getRebalanceForVersion(version, hre, folio);
+    const rebalanceState: VersionedRebalance = await getRebalanceForVersion(version, connection, folio);
     const rebalanceView = toRebalanceView(version, rebalanceState);
 
     const [currentTokens, currentAssets] = await folio.totalAssets();
@@ -138,7 +136,7 @@ export async function doAuctions(
     // log current distribution
     console.log(`\n📊 Auction ${auctionNumber} [${currentBasket.join(", ")}]`);
 
-    expect(rebalanceView.availableUntil).to.be.greaterThan(await time.latest());
+    expect(rebalanceView.availableUntil).to.be.greaterThan(await connection.networkHelpers.time.latest());
 
     // ==============================
 
@@ -231,7 +229,7 @@ export async function doAuctions(
     }
 
     // openAuction()
-    await whileImpersonating(hre, await auctionLauncher.getAddress(), async (signer) => {
+    await whileImpersonating(connection, await auctionLauncher.getAddress(), async (signer) => {
       await submitOpenAuctionForVersion(version, folio, signer, openAuctionArgsLocal);
     });
 
@@ -239,8 +237,8 @@ export async function doAuctions(
     const auctionId = (await folio.nextAuctionId()) - 1n;
     const [, start, end] = await folio.auctions(auctionId);
     const bidTime = start + BigInt(Math.floor(Number(end - start) * bidAt));
-    await hre.network.provider.send("evm_setNextBlockTimestamp", [bidTime.toString()]);
-    await hre.network.provider.send("evm_mine", []);
+    await connection.networkHelpers.time.setNextBlockTimestamp(bidTime);
+    await connection.provider.request({ method: "evm_mine", params: [] });
 
     const getAllBids = async () => folioLensTyped.getAllBids(await folio.getAddress(), auctionId);
 
@@ -249,7 +247,7 @@ export async function doAuctions(
 
     while (allBids.length > 0 && getBidValue(allBids[0], rebalancePricesRec) >= 1) {
       // mint, approve, and bid each mine a block: a bid that would land after the auction ends is not made
-      if (BigInt(await time.latest()) + 3n > end) {
+      if (BigInt(await connection.networkHelpers.time.latest()) + 3n > end) {
         break;
       }
 
@@ -268,13 +266,13 @@ export async function doAuctions(
       // Mint the full buy amount as expected
       await (await buyTokenContract.mint(await bidder.getAddress(), bid[3])).wait();
 
-      await whileImpersonating(hre, await bidder.getAddress(), async (signer) => {
+      await whileImpersonating(connection, await bidder.getAddress(), async (signer) => {
         await (await (buyTokenContract.connect(signer) as Contract).approve(await folio.getAddress(), bid[3])).wait();
         // Execute with original bid amounts - the slippage is simulated by the reduced sell amount we'll track
         await (await (folio.connect(signer) as any).bid(auctionId, bid[0], bid[1], bid[2], bid[3], false, "0x")).wait();
 
-        const sellTokenContract = await hre.ethers.getContractAt("IERC20Metadata", bid[0]);
-        const buyTokenContract2 = await hre.ethers.getContractAt("IERC20Metadata", bid[1]);
+        const sellTokenContract = await connection.ethers.getContractAt("IERC20Metadata", bid[0]);
+        const buyTokenContract2 = await connection.ethers.getContractAt("IERC20Metadata", bid[1]);
         const sellSymbol = await sellTokenContract.symbol();
         const buySymbol = await buyTokenContract2.symbol();
 
@@ -304,8 +302,8 @@ export async function doAuctions(
     }
 
     // skip to end of auction
-    await hre.network.provider.send("evm_setNextBlockTimestamp", [(end + 1n).toString()]);
-    await hre.network.provider.send("evm_mine", []);
+    await connection.networkHelpers.time.setNextBlockTimestamp(end + 1n);
+    await connection.provider.request({ method: "evm_mine", params: [] });
 
     return [openAuctionArgsLocal, auctionMetrics];
   };

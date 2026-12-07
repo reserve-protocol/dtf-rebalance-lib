@@ -1,34 +1,40 @@
-import { loadFixture, time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
-import hre from "hardhat";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
+import { network } from "hardhat";
 
-import { bn } from "../../../src/numbers";
-import { FolioVersion } from "../../../src/types";
+import { bn } from "../../../src/numbers.js";
+import { FolioVersion } from "../../../src/types.js";
 
-import { initializeChainState, setupContractsAndSigners } from "../hardhat/setup";
-import { startRebalance } from "../hardhat/start-rebalance";
-import { doAuctions } from "../hardhat/do-auctions";
-import { getAssetPrices, getTokenNameAndSymbol, normalizePrices } from "../hardhat/utils";
+import { initializeChainState, setupContractsAndSigners } from "../hardhat/setup.js";
+import { startRebalance } from "../hardhat/start-rebalance.js";
+import { doAuctions } from "../hardhat/do-auctions.js";
+import { getAssetPrices, getTokenNameAndSymbol, normalizePrices } from "../hardhat/utils.js";
 
-import { FOLIO_CONFIGS, CHAIN_BLOCK_NUMBERS } from "../hardhat/config";
+import { FOLIO_CONFIGS, CHAIN_BLOCK_NUMBERS } from "../hardhat/config.js";
 
 const TEST_FOLIO_CONFIGS = FOLIO_CONFIGS.filter((f) => f.name === "BED");
 
 for (const folioConfig of TEST_FOLIO_CONFIGS) {
   describe(folioConfig.name, function () {
+    let connection: NetworkConnection<ChainType>;
+
     before(async function () {
       this.timeout(60000);
       const blockNumber = CHAIN_BLOCK_NUMBERS[folioConfig.chainId];
-      await initializeChainState(hre, folioConfig, blockNumber);
+      connection = await initializeChainState(network, folioConfig, blockNumber);
+    });
+
+    after(async function () {
+      await connection?.close();
     });
 
     async function deployFixture() {
-      return setupContractsAndSigners(hre, folioConfig);
+      return setupContractsAndSigners(connection, folioConfig);
     }
 
     it("Basic ejection", async function () {
       this.timeout(300000);
       const { admin, folio, folioLensTyped, bidder, rebalanceManager, auctionLauncher } =
-        await loadFixture(deployFixture);
+        await connection.networkHelpers.loadFixture(deployFixture);
 
       const initialSupply = await folio.totalSupply();
 
@@ -36,10 +42,16 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
       const tokens = [...basket];
 
       const decimals = await Promise.all(
-        tokens.map(async (asset: string) => (await hre.ethers.getContractAt("IERC20Metadata", asset)).decimals()),
+        tokens.map(async (asset: string) =>
+          (await connection.ethers.getContractAt("IERC20Metadata", asset)).decimals(),
+        ),
       );
 
-      const pricesRecRaw = await getAssetPrices(tokens, folioConfig.chainId, await time.latest());
+      const pricesRecRaw = await getAssetPrices(
+        tokens,
+        folioConfig.chainId,
+        await connection.networkHelpers.time.latest(),
+      );
       const pricesRec = normalizePrices(pricesRecRaw);
 
       const basketValues = rawBalances.map(
@@ -63,7 +75,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
       });
 
       if (tokens.length > 0 && targetBasketBigIntWeights.length > 0) {
-        const ejectedSymbol = await getTokenNameAndSymbol(hre, tokens[0]);
+        const ejectedSymbol = await getTokenNameAndSymbol(connection, tokens[0]);
         console.log(
           `💨 ejecting ${ejectedSymbol} $${(totalBasketValue * targetBasketRatios[0]).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${(Number(targetBasketBigIntWeights[0]) / 10 ** 18).toLocaleString("en-US", { style: "percent", minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
         );
@@ -96,7 +108,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
       // Setup the rebalance
       await startRebalance(
         FolioVersion.V5,
-        hre,
+        connection,
         { folio, folioLensTyped },
         { bidder, rebalanceManager, auctionLauncher, admin },
         tokens,
@@ -109,7 +121,7 @@ for (const folioConfig of TEST_FOLIO_CONFIGS) {
       // Execute the auctions
       await doAuctions(
         FolioVersion.V5,
-        hre,
+        connection,
         { folio, folioLensTyped },
         { bidder, rebalanceManager, auctionLauncher, admin },
         tokens,

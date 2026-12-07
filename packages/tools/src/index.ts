@@ -1,2 +1,2 @@
-export { getAssetPrices } from "./prices";
-export type { TokenPriceWithSnapshot } from "./prices";
+export { getAssetPrices } from "./prices.js";
+export type { TokenPriceWithSnapshot } from "./prices.js";

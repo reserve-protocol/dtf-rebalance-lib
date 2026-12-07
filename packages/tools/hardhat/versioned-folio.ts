@@ -1,20 +1,20 @@
 import { Contract } from "ethers";
-import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
-import { HardhatRuntimeEnvironment } from "hardhat/types";
+import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
 
-import { FolioVersion, OpenAuctionArgs, PriceRange, WeightRange } from "../../../src/types";
+import { FolioVersion, OpenAuctionArgs, PriceRange, WeightRange } from "../../../src/types.js";
 import type {
   Rebalance as RebalanceV4,
   StartRebalanceArgsPartial as StartRebalanceArgsPartialV4,
-} from "../../../src/4.0.0/types";
+} from "../../../src/4.0.0/types.js";
 import type {
   Rebalance as RebalanceV5,
   StartRebalanceArgsPartial as StartRebalanceArgsPartialV5,
-} from "../../../src/5.0.0/types";
+} from "../../../src/5.0.0/types.js";
 import type {
   Rebalance as RebalanceV6,
   StartRebalanceArgsPartial as StartRebalanceArgsPartialV6,
-} from "../../../src/6.0.0/types";
+} from "../../../src/6.0.0/types.js";
 
 export type VersionedRebalance = RebalanceV4 | RebalanceV5 | RebalanceV6;
 export type VersionedStartRebalanceArgs =
@@ -43,12 +43,12 @@ const V4_START_REBALANCE_ABI = [
 
 export async function getRebalanceForVersion(
   version: FolioVersion,
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
 ): Promise<VersionedRebalance> {
   if (version === FolioVersion.V4) {
-    const v4Iface = new hre.ethers.Interface(V4_GET_REBALANCE_ABI);
-    const v4Folio = new hre.ethers.Contract(await folio.getAddress(), v4Iface, hre.ethers.provider);
+    const v4Iface = new connection.ethers.Interface(V4_GET_REBALANCE_ABI);
+    const v4Folio = new connection.ethers.Contract(await folio.getAddress(), v4Iface, connection.ethers.provider);
     return v4Folio.getRebalance() as Promise<RebalanceV4>;
   }
 
@@ -95,7 +95,7 @@ export async function getAuctionLengthForVersion(version: FolioVersion, folio: C
 
 export async function submitStartRebalanceForVersion(
   version: FolioVersion,
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
   signer: HardhatEthersSigner,
   startRebalanceArgs: VersionedStartRebalanceArgs,
@@ -103,8 +103,8 @@ export async function submitStartRebalanceForVersion(
   switch (version) {
     case FolioVersion.V4: {
       const v4Args = startRebalanceArgs as StartRebalanceArgsPartialV4;
-      const v4Iface = new hre.ethers.Interface(V4_START_REBALANCE_ABI);
-      const v4Folio = new hre.ethers.Contract(await folio.getAddress(), v4Iface, signer);
+      const v4Iface = new connection.ethers.Interface(V4_START_REBALANCE_ABI);
+      const v4Folio = new connection.ethers.Contract(await folio.getAddress(), v4Iface, signer);
       await (
         await v4Folio.startRebalance(v4Args.tokens, v4Args.weights, v4Args.prices, v4Args.limits, 0n, 1000000n)
       ).wait();
@@ -125,7 +125,7 @@ export async function submitStartRebalanceForVersion(
           v6Args.limits,
           0n,
           1000000n,
-          hre.ethers.MaxUint256,
+          connection.ethers.MaxUint256,
         )
       ).wait();
       return;

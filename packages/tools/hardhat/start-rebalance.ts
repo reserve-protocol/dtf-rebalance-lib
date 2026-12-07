@@ -1,16 +1,14 @@
-import "@nomicfoundation/hardhat-ethers";
-import { HardhatRuntimeEnvironment } from "hardhat/types";
-import { time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
 
-import { whileImpersonating } from "./utils";
-import { getStartRebalance } from "../../../src/start-rebalance";
-import { FolioVersion } from "../../../src/types";
-import type { RebalanceContracts, RebalanceSigners } from "./types";
-import { submitStartRebalanceForVersion, type VersionedStartRebalanceArgs } from "./versioned-folio";
+import { whileImpersonating } from "./utils.js";
+import { getStartRebalance } from "../../../src/start-rebalance.js";
+import { FolioVersion } from "../../../src/types.js";
+import type { RebalanceContracts, RebalanceSigners } from "./types.js";
+import { submitStartRebalanceForVersion, type VersionedStartRebalanceArgs } from "./versioned-folio.js";
 
 export async function startRebalance(
   version: FolioVersion,
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   contracts: RebalanceContracts,
   signers: RebalanceSigners,
   tokens: string[],
@@ -29,7 +27,7 @@ export async function startRebalance(
   // Get decimals for all tokens
   const allDecimalsRec: Record<string, bigint> = {};
   for (const token of tokens) {
-    const tokenContract = await hre.ethers.getContractAt("IERC20Metadata", token);
+    const tokenContract = await connection.ethers.getContractAt("IERC20Metadata", token);
     allDecimalsRec[token] = await tokenContract.decimals();
   }
 
@@ -80,20 +78,22 @@ export async function startRebalance(
   // advance time as-if startRebalance() call was stuck in governance
   const delayDays = governanceDelayDays ?? 5;
   const delaySeconds = Math.floor(delayDays * 24 * 60 * 60);
-  await hre.network.provider.send("evm_setNextBlockTimestamp", [(await time.latest()) + delaySeconds]);
-  await hre.network.provider.send("evm_mine", []);
+  await connection.networkHelpers.time.setNextBlockTimestamp(
+    (await connection.networkHelpers.time.latest()) + delaySeconds,
+  );
+  await connection.provider.request({ method: "evm_mine", params: [] });
 
   if (debug) {
     console.log("Initial state captured BEFORE startRebalance:");
     console.log(`  Supply: ${initialSupply}`);
     for (let i = 0; i < Math.min(3, tokens.length); i++) {
-      const symbol = await (await hre.ethers.getContractAt("IERC20Metadata", tokens[i])).symbol();
+      const symbol = await (await connection.ethers.getContractAt("IERC20Metadata", tokens[i])).symbol();
       console.log(`  ${symbol}: ${initialAssets[i]}`);
     }
   }
 
   // start rebalance
-  await whileImpersonating(hre, await rebalanceManager.getAddress(), async (signer) => {
-    await submitStartRebalanceForVersion(version, hre, folio, signer, startRebalanceArgs);
+  await whileImpersonating(connection, await rebalanceManager.getAddress(), async (signer) => {
+    await submitStartRebalanceForVersion(version, connection, folio, signer, startRebalanceArgs);
   });
 }

@@ -1,6 +1,5 @@
-import "@nomicfoundation/hardhat-ethers";
-import { HardhatRuntimeEnvironment } from "hardhat/types";
-import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
+import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types";
 import { expect } from "chai";
 import { Contract } from "ethers";
 
@@ -13,7 +12,7 @@ import { Contract } from "ethers";
  *   redeem(uint256 shares, address receiver, address[] assets, uint256[] minAmountsOut)
  */
 export async function mintAndRedeem(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
   user: HardhatEthersSigner,
 ) {
@@ -35,15 +34,13 @@ export async function mintAndRedeem(
 
   // Approve and mint tokens to the user for minting folio shares
   for (const token of tokens) {
-    const tokenContract = (await hre.ethers.getContractAt("ERC20Mock", token)) as unknown as Contract;
+    const tokenContract = (await connection.ethers.getContractAt("ERC20Mock", token)) as unknown as Contract;
 
     const tokenIdx = tokens.indexOf(token);
     const tokenBalance = balances[tokenIdx];
 
     // Calculate proportional amount needed: (mintAmount / totalSupply) * tokenBalance * 2x buffer
-    const neededAmount = supplyBefore > 0n
-      ? (mintAmount * tokenBalance * 2n) / supplyBefore + 1n
-      : tokenBalance;
+    const neededAmount = supplyBefore > 0n ? (mintAmount * tokenBalance * 2n) / supplyBefore + 1n : tokenBalance;
 
     await (await tokenContract.mint(user.address, neededAmount)).wait();
     await (await (tokenContract.connect(user) as Contract).approve(folioAddress, neededAmount)).wait();
@@ -81,9 +78,8 @@ export async function mintAndRedeem(
   console.log(`   ✅ Redeemed ${redeemAmount} shares (supply: ${supplyAfterMint} → ${supplyAfterRedeem})`);
 
   // Supply after redeem should be back close to before (within minting dust + fees)
-  const supplyDiff = supplyAfterRedeem > supplyBefore
-    ? supplyAfterRedeem - supplyBefore
-    : supplyBefore - supplyAfterRedeem;
+  const supplyDiff =
+    supplyAfterRedeem > supplyBefore ? supplyAfterRedeem - supplyBefore : supplyBefore - supplyAfterRedeem;
 
   // Allow up to 1% deviation due to rounding and fees
   const tolerance = supplyBefore / 100n + 1n;

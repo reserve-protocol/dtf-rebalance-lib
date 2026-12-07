@@ -1,11 +1,10 @@
-import "@nomicfoundation/hardhat-ethers";
 import { Contract } from "ethers";
-import type { HardhatRuntimeEnvironment } from "hardhat/types";
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
+import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types";
 import { expect } from "chai";
 
-import { bn } from "../../../src/numbers";
-export { getAssetPrices } from "../src/prices";
+import { bn } from "../../../src/numbers.js";
+export { getAssetPrices } from "../src/prices.js";
 
 export function toPlainObject(obj: any): any {
   if (typeof obj !== "object" || obj === null) {
@@ -33,29 +32,32 @@ export function toPlainObject(obj: any): any {
 }
 
 export async function whileImpersonating(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   address: string,
   fn: (signer: HardhatEthersSigner) => Promise<void>,
 ) {
-  const FORK_FUNDING = hre.ethers.parseEther("5000");
+  const FORK_FUNDING = connection.ethers.parseEther("5000");
   const impersonate = async (addr: string) => {
-    await hre.network.provider.request({
+    await connection.provider.request({
       method: "hardhat_impersonateAccount",
       params: [addr],
     });
   };
   const stopImpersonating = async (addr: string) => {
-    await hre.network.provider.request({
+    await connection.provider.request({
       method: "hardhat_stopImpersonatingAccount",
       params: [addr],
     });
   };
 
   await impersonate(address);
-  const signer = await hre.ethers.getSigner(address);
+  const signer = await connection.ethers.getSigner(address);
 
-  if ((await hre.ethers.provider.getBalance(address)) < FORK_FUNDING) {
-    await hre.network.provider.send("hardhat_setBalance", [address, hre.ethers.toQuantity(FORK_FUNDING)]);
+  if ((await connection.ethers.provider.getBalance(address)) < FORK_FUNDING) {
+    await connection.provider.request({
+      method: "hardhat_setBalance",
+      params: [address, connection.ethers.toQuantity(FORK_FUNDING)],
+    });
   }
 
   try {
@@ -66,7 +68,7 @@ export async function whileImpersonating(
 }
 
 export async function ensureProposalPasses(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   governor: Contract,
   proposalId: string | bigint,
 ): Promise<void> {
@@ -80,7 +82,7 @@ export async function ensureProposalPasses(
     "function getVotes(address) view returns (uint256)",
     "event DelegateVotesChanged(address indexed delegate, uint256 previousVotes, uint256 newVotes)",
   ];
-  const token = new hre.ethers.Contract(tokenAddress, tokenAbi, hre.ethers.provider);
+  const token = new connection.ethers.Contract(tokenAddress, tokenAbi, connection.ethers.provider);
 
   // Get quorum requirement
   const snapshot = await governor.proposalSnapshot(proposalId);
@@ -100,7 +102,7 @@ export async function ensureProposalPasses(
     const votingPower = await governor.getVotes(delegate, snapshot);
     if (votingPower === 0n) return 0n;
 
-    await whileImpersonating(hre, delegate, async (signer) => {
+    await whileImpersonating(connection, delegate, async (signer) => {
       await (await (governor.connect(signer) as any).castVote(proposalId, 1)).wait();
     });
     return votingPower;
@@ -117,7 +119,7 @@ export async function ensureProposalPasses(
 
   // Strategy 2: Find delegates via DelegateVotesChanged events
   const filter = token.filters.DelegateVotesChanged();
-  const currentBlock = await hre.ethers.provider.getBlockNumber();
+  const currentBlock = await connection.ethers.provider.getBlockNumber();
   let events: any[] = [];
   for (let i = 0; i < 100; i++) {
     const toBlock = currentBlock - 9999 * i;
@@ -165,9 +167,9 @@ export async function ensureProposalPasses(
   }
 }
 
-export async function getTokenNameAndSymbol(hre: HardhatRuntimeEnvironment, token: string) {
+export async function getTokenNameAndSymbol(connection: NetworkConnection<ChainType>, token: string) {
   try {
-    const tokenContract = await hre.ethers.getContractAt("IERC20Metadata", token);
+    const tokenContract = await connection.ethers.getContractAt("IERC20Metadata", token);
     const [name, symbol] = await Promise.all([tokenContract.name(), tokenContract.symbol()]);
     return `${name} (${symbol})`;
   } catch (e) {
@@ -181,30 +183,30 @@ export async function getTokenNameAndSymbol(hre: HardhatRuntimeEnvironment, toke
  * Preserves name, symbol, decimals, and folio balances.
  */
 export async function mockBasketTokens(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folioAddress: string,
   tokens: string[],
 ): Promise<Record<string, Contract>> {
-  const ERC20MockFactory = await hre.ethers.getContractFactory("ERC20Mock");
+  const ERC20MockFactory = await connection.ethers.getContractFactory("ERC20Mock");
   const mockedTokensRec: Record<string, Contract> = {};
 
   for (const asset of tokens) {
-    const tokenContract = (await hre.ethers.getContractAt("ERC20Mock", asset)) as unknown as Contract;
+    const tokenContract = (await connection.ethers.getContractAt("ERC20Mock", asset)) as unknown as Contract;
     const balBefore = await tokenContract.balanceOf(folioAddress);
 
-    const currentCode = await hre.ethers.provider.getCode(asset);
+    const currentCode = await connection.ethers.provider.getCode(asset);
     const newMockDeployment = await ERC20MockFactory.deploy();
     await newMockDeployment.waitForDeployment();
-    const newImplementationBytecode = await hre.ethers.provider.getCode(await newMockDeployment.getAddress());
+    const newImplementationBytecode = await connection.ethers.provider.getCode(await newMockDeployment.getAddress());
 
     if (newImplementationBytecode !== currentCode) {
-      const tokenContract2 = await hre.ethers.getContractAt("IERC20Metadata", asset);
+      const tokenContract2 = await connection.ethers.getContractAt("IERC20Metadata", asset);
       const [name, symbol, tokenDecimalsValue] = await Promise.all([
         tokenContract2.name(),
         tokenContract2.symbol(),
         tokenContract2.decimals(),
       ]);
-      await hre.network.provider.send("hardhat_setCode", [asset, newImplementationBytecode]);
+      await connection.provider.request({ method: "hardhat_setCode", params: [asset, newImplementationBytecode] });
       await (await tokenContract.init(name, symbol, tokenDecimalsValue)).wait();
       await (await tokenContract.mint(folioAddress, balBefore)).wait();
     }
@@ -217,7 +219,7 @@ export async function mockBasketTokens(
 }
 
 export async function calculateRebalanceMetrics(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
   orderedTokens: string[],
   targetBasketRec: Record<string, bigint>,
@@ -230,7 +232,7 @@ export async function calculateRebalanceMetrics(
 
   // Get decimals for all tokens
   for (const token of orderedTokens) {
-    const tokenContract = await hre.ethers.getContractAt("IERC20Metadata", token);
+    const tokenContract = await connection.ethers.getContractAt("IERC20Metadata", token);
     decimalsRec[token] = await tokenContract.decimals();
   }
 

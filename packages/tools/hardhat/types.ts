@@ -1,7 +1,7 @@
 import { Contract } from "ethers";
-import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
+import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types";
 
-import { FolioVersion } from "../../../src/types";
+import { FolioVersion } from "../../../src/types.js";
 
 export interface FolioConfig {
   version: FolioVersion;

@@ -1,9 +1,3 @@
-[profile.default]
-src = "contracts"
-out = "out"
-libs = ["node_modules"]
-solc_version = "0.8.28"
-
 [profile.reserve-index-dtf]
 # Built by scripts/compile-dtf-artifacts.mjs, which sets the sources, output, and remappings.
 cache_path = "cache/dtf-artifacts"
@@ -14,3 +8,7 @@ optimizer = true
 optimizer_runs = 200
 bytecode_hash = "none"
 auto_detect_remappings = false
+
+[profile.reserve-index-dtf.lint]
+# lints the dependency sources, not this repo
+lint_on_build = false

@@ -1,18 +1,14 @@
-import "@nomicfoundation/hardhat-ethers";
-import { HardhatRuntimeEnvironment } from "hardhat/types";
+import type { ChainType, NetworkConnection } from "hardhat/types/network";
 import { Contract } from "ethers";
 
-import { whileImpersonating } from "./utils";
-import { deployFolioLens } from "./setup";
-import { FolioConfig } from "./types";
+import { whileImpersonating } from "./utils.js";
+import { deployFolioLens } from "./setup.js";
+import { FolioConfig } from "./types.js";
+
+import { loadDtfArtifact } from "./dtf-artifacts.js";
 
 // EIP-1967 implementation slot
 const IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
-
-const DTF_ARTIFACTS = "../../../node_modules/@reserve-protocol/reserve-index-dtf/out";
-
-const loadFolioArtifact = () => require(`${DTF_ARTIFACTS}/Folio.sol/Folio.json`);
-const loadRebalancingLibArtifact = () => require(`${DTF_ARTIFACTS}/RebalancingLib.sol/RebalancingLib.json`);
 
 /**
  * Post-check: verify the Folio proxy is still upgradeable.
@@ -22,7 +18,7 @@ const loadRebalancingLibArtifact = () => require(`${DTF_ARTIFACTS}/RebalancingLi
  * @returns new folioLensTyped (redeployed after upgrade)
  */
 export async function validateUpgrade(
-  hre: HardhatRuntimeEnvironment,
+  connection: NetworkConnection<ChainType>,
   folio: Contract,
   folioConfig: FolioConfig,
 ): Promise<Contract> {
@@ -31,11 +27,11 @@ export async function validateUpgrade(
   const folioAddress = await folio.getAddress();
 
   // Read implementation slot before upgrade
-  const implBefore = await hre.ethers.provider.getStorage(folioAddress, IMPLEMENTATION_SLOT);
+  const implBefore = await connection.ethers.provider.getStorage(folioAddress, IMPLEMENTATION_SLOT);
 
   // Deploy RebalancingLib
-  const RebalancingLibArtifact = loadRebalancingLibArtifact();
-  const RebalancingLibFactory = await hre.ethers.getContractFactory(
+  const RebalancingLibArtifact = loadDtfArtifact("RebalancingLib.sol/RebalancingLib");
+  const RebalancingLibFactory = await connection.ethers.getContractFactory(
     RebalancingLibArtifact.abi,
     RebalancingLibArtifact.bytecode.object,
   );
@@ -43,8 +39,8 @@ export async function validateUpgrade(
   await rebalancingLib.waitForDeployment();
 
   // Deploy new Folio implementation with linked library
-  const FolioArtifact = loadFolioArtifact();
-  const FolioFactory = await hre.ethers.getContractFactory(
+  const FolioArtifact = loadDtfArtifact("Folio.sol/Folio");
+  const FolioFactory = await connection.ethers.getContractFactory(
     FolioArtifact.abi,
     FolioArtifact.bytecode.object.replace(/__\$[a-fA-F0-9]+\$__/g, (await rebalancingLib.getAddress()).slice(2)),
   );
@@ -54,15 +50,10 @@ export async function validateUpgrade(
   // Upgrade by impersonating the FolioProxyAdmin contract and calling
   // upgradeToAndCall directly on the proxy. The FolioProxy's _fallback
   // accepts upgradeToAndCall from msg.sender == admin (the ProxyAdmin address).
-  const iface = new hre.ethers.Interface([
-    "function upgradeToAndCall(address implementation, bytes data)",
-  ]);
-  const upgradeCalldata = iface.encodeFunctionData("upgradeToAndCall", [
-    await newFolioImpl.getAddress(),
-    "0x",
-  ]);
+  const iface = new connection.ethers.Interface(["function upgradeToAndCall(address implementation, bytes data)"]);
+  const upgradeCalldata = iface.encodeFunctionData("upgradeToAndCall", [await newFolioImpl.getAddress(), "0x"]);
 
-  await whileImpersonating(hre, folioConfig.proxyAdmin, async (proxyAdminSigner) => {
+  await whileImpersonating(connection, folioConfig.proxyAdmin, async (proxyAdminSigner) => {
     const tx = await proxyAdminSigner.sendTransaction({
       to: folioAddress,
       data: upgradeCalldata,
@@ -71,12 +62,10 @@ export async function validateUpgrade(
   });
 
   // Read implementation slot after upgrade — must have changed
-  const implAfter = await hre.ethers.provider.getStorage(folioAddress, IMPLEMENTATION_SLOT);
+  const implAfter = await connection.ethers.provider.getStorage(folioAddress, IMPLEMENTATION_SLOT);
   if (implBefore === implAfter) {
     throw new Error(
-      `Upgrade failed: implementation slot did not change.\n` +
-        `Before: ${implBefore}\n` +
-        `After:  ${implAfter}`,
+      `Upgrade failed: implementation slot did not change.\n` + `Before: ${implBefore}\n` + `After:  ${implAfter}`,
     );
   }
   console.log(`   ✅ Implementation slot changed`);
@@ -95,7 +84,7 @@ export async function validateUpgrade(
   console.log(`   ✅ totalAssets: ${tokens.length} tokens`);
 
   // Redeploy FolioLens to match upgraded implementation
-  const folioLensTyped = await deployFolioLens(hre);
+  const folioLensTyped = await deployFolioLens(connection);
   console.log(`   ✅ FolioLens redeployed`);
 
   console.log(`   ✅ Validation upgrade completed successfully`);

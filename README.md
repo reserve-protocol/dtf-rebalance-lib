@@ -103,5 +103,7 @@ The repo uses [pnpm](https://pnpm.io) (pinned in `packageManager`; run `corepack
 pnpm install
 pnpm build       # compile the published library into dist/
 pnpm test:unit   # unit tests
-pnpm test:e2e    # fork tests; needs Foundry and the RPC URLs from .env.example
+pnpm test:e2e    # fork tests, including the Foundry artifact build
 ```
+
+The fork tests run in the Hardhat 3 project under `packages/tools`. They need Foundry, and the RPC URLs from `.env.example` in a root `.env` file or exported. `pnpm test` runs the unit tests followed by the fork tests.
